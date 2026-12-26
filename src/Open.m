@@ -117,6 +117,7 @@ static void fo_open_dispatch_main(void *x) {
   fo_kind k = d->req_kind > 0 ? (fo_kind)d->req_kind : d->detected;
   if (k == FO_NONE) k = FO_TEXT;
   FO.kind = k;
+  fo_draft_key();
 
   if (FO.file.st.size == 0 && k != FO_TEXT && k != FO_JSON && k != FO_XML && k != FO_LOG) {
     fo_set_busy(0);

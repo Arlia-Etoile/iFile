@@ -74,9 +74,7 @@ static id fo_pl_parse_val(const char *s, int type_tag) {
       if (*p == '.') { double f = 0.1; for (++p; *p >= '0' && *p <= '9'; ++p) { d += (*p - '0') * f; f *= 0.1; } }
       return [C(NSNumber) numberWithDouble:neg ? -d : d];
     }
-    long long v = 0; int neg = (*s == '-'); const char *p = neg ? s + 1 : s;
-    while (*p >= '0' && *p <= '9') v = v * 10 + (*p++ - '0');
-    return [C(NSNumber) numberWithLongLong:neg ? -v : v];
+    return [C(NSNumber) numberWithLongLong:[fo_str(s) longLongValue]];
   }
   if (type_tag == 2) return [C(NSNumber) numberWithBool:(s[0] == '1' || s[0] == 't' || s[0] == 'T' || s[0] == 'y' || s[0] == 'Y')];
   if (type_tag == 3) return [C(NSMutableDictionary) dictionary];
@@ -99,7 +97,9 @@ static void fo_pl_apply_edit(const char *s, void *x) {
       } else {
         snprintf(kbuf, sizeof kbuf, "%s", s);
       }
-      if (kbuf[0]) {
+      if (kbuf[0] && [ec->node objectForKey:fo_str(kbuf)]) {
+        fo_say(L("Duplicate Key", "键名重复"), L("Choose an unused key.", "请选择未使用的键名。"));
+      } else if (kbuf[0]) {
         int tt = 0;
         if (!strncmp(vstr, "int:", 4)) { tt = 1; vstr += 4; }
         else if (!strncmp(vstr, "bool:", 5)) { tt = 2; vstr += 5; }
@@ -152,6 +152,30 @@ static void fo_pl_add_act(struct fo_blk *b, id act) {
             is_dict ? L("key=value (prefix value with int: / bool: / dict / array)", "键=值（值可用 int: / bool: / dict / array 前缀）")
                     : L("value (or int: / bool: / dict / array)", "值（可用 int: / bool: / dict / array 前缀）"),
             is_dict ? @"Key=Value" : @"", fo_pl_apply_edit, ec);
+}
+
+static void fo_pl_rename(const char *s, void *ctx) {
+  id vc = (id)ctx, node = objc_getAssociatedObject(vc, &fo_pl_node_k);
+  const char *eq = strchr(s, '=');
+  if (!eq || eq == s || !eq[1] || !node || FO.pl_ro || FO.file.ro != FO_RO_NONE) {
+    fo_say(L("Rename Key", "重命名键"), L("Enter currentKey=newKey.", "请填写 原键名=新键名。"));
+    return;
+  }
+  id old = [[[C(NSString) alloc] initWithBytes:s length:(size_t)(eq - s) encoding:4] autorelease];
+  id key = fo_str(eq + 1), value = [node objectForKey:old];
+  if (!value || [node objectForKey:key]) {
+    fo_say(L("Cannot Rename", "无法重命名"), L("Check the original key and choose an unused name.", "请检查原键名并选择未使用的新名称。"));
+    return;
+  }
+  [node setObject:value forKey:key];
+  [node removeObjectForKey:old];
+  FO.dirty = 1;
+  objc_setAssociatedObject(vc, &fo_pl_keys_k, fo_pl_keys_for(node), 0x301);
+  [[vc tableView] reloadData];
+}
+static void fo_pl_rename_act(struct fo_blk *b, id act) {
+  (void)act;
+  fo_prompt(L("Rename Key", "重命名键"), L("currentKey=newKey", "原键名=新键名"), @"", fo_pl_rename, b->ctx);
 }
 
 static long fo_pl_secs(id me, SEL c, id t) { (void)me; (void)c; (void)t; return 1; }
@@ -284,13 +308,15 @@ static id fo_make_plist_vc(id node, id title, int is_root) {
   if (!FO.pl_ro && FO.file.ro == FO_RO_NONE) {
     id acts = [C(NSMutableArray) array];
     [acts addObject:fo_tool_act(L("Add Entry", "添加项"), @"plus", (void *)fo_pl_add_act, vc, 0)];
+    if ([node isKindOfClass:C(NSDictionary)])
+      [acts addObject:fo_tool_act(L("Rename Key…", "重命名键…"), @"pencil", (void *)fo_pl_rename_act, vc, 0)];
     [acts addObject:fo_tool_act(L("Save Plist", "保存属性列表"), @"square.and.arrow.down", (void *)fo_pl_save_act, 0, 0)];
     [[vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Edit", "编辑") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:acts]] autorelease]];
   }
   return [vc autorelease];
 }
 
-struct fo_pl_load_res { int ok, ro; unsigned long fmt; id root, err; };
+struct fo_pl_load_res { int ok, ro, recovered; unsigned long fmt; id root, err; };
 static void fo_plist_done_main(void *x) {
   struct fo_pl_load_res *r = (struct fo_pl_load_res *)x;
   fo_set_busy(0);
@@ -302,11 +328,13 @@ static void fo_plist_done_main(void *x) {
     return;
   }
   [FO.pl_root release]; FO.pl_root = r->root;
+  FO.dirty = r->recovered;
   FO.pl_fmt = r->fmt; FO.pl_ro = r->ro;
   if ([FO.pl_root isKindOfClass:objc_getClass("NSDictionary")] || [FO.pl_root isKindOfClass:objc_getClass("NSArray")]) {
     id pvc = fo_make_plist_vc(FO.pl_root, [fo_str(FO.file.orig_path) lastPathComponent], 1);
     [FO.nav setViewControllers:[C(NSArray) arrayWithObject:pvc] animated:0];
     FO.root_vc = pvc; FO.tv = 0;
+    if (r->recovered) [[pvc navigationItem] setPrompt:L("Recovered draft · Not saved", "已恢复草稿 · 未保存")];
   } else {
     [FO.tv setEditable:0];
     [FO.tv setText:[FO.pl_root description]];
@@ -343,6 +371,10 @@ static void fo_load_plist_bg(void *x) {
       }
     }
     free(buf);
+  }
+  if (r->ok && !r->ro && FO.file.ro == FO_RO_NONE) {
+    id draft = fo_read_draft(1);
+    if (draft) { [r->root release]; r->root = draft; r->recovered = 1; }
   }
   [pool release];
   dispatch_async_f(dispatch_get_main_queue(), r, fo_plist_done_main);

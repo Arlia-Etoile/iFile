@@ -42,6 +42,7 @@ static void fo_prompt_ok(struct fo_blk *b, id act) {
   if (!pc) return;
   id tf = [[pc->alert textFields] firstObject];
   id s = tf ? [tf text] : @"";
+  s = [[s copy] autorelease];
   const char *u = s ? [s UTF8String] : "";
   fo_prompt_fn fn = pc->fn;
   void *ctx = pc->ctx;
@@ -110,6 +111,7 @@ static id fo_inspect_err(fo_inspect_rc rc, const char *path) {
 static struct {
   int open;
   int busy;
+  char draft[160];
   int dirty;
   fo_kind kind;
   fo_file file;
@@ -162,43 +164,81 @@ static void fo_open_archive_vc(void);
 
 static int fo_is_dirty_now(void) {
   if (FO.dirty) return 1;
+  if (FO.pretty_on && FO.original_text && FO.raw_text) return ![FO.raw_text isEqual:FO.original_text];
   if (FO.original_text && FO.tv && !FO.pretty_on && ![[FO.tv text] isEqual:FO.original_text]) return 1;
   return 0;
 }
 
-// Draft preservation when app enters background while edits are unsaved
-static void fo_draft_path(char out[1024]) {
-  const char *h = getenv("HOME");
-  snprintf(out, 1024, "%s/Library/Caches/iDroidFileOpenDraft.txt", h ? h : "/var/mobile");
+// Match drafts to the exact file revision. Never restore over a changed file.
+static void fo_draft_key(void) {
+  struct fo_stat64 *s = &FO.file.st;
+  snprintf(FO.draft, sizeof FO.draft, "Open-%x-%lx-%lx-%lx-%lx-%lx-%d.draft",
+           (unsigned)s->dev, s->ino, s->t[2], s->t[3], s->t[4], s->t[5], FO.kind == FO_PLIST);
+}
+static int fo_draft_dir(void) {
+  const char *home = getenv("HOME");
+  if (!home || strlen(home) > 800 || !FO.draft[0]) return -1;
+  char dir[1024];
+  snprintf(dir, sizeof dir, "%s/Library", home);
+  int fd = fo_dirfd_safe(dir);
+  if (fd < 0) return -1;
+  mkdirat(fd, "iDroidFileOpenDrafts", 0700);
+  int sub = openat(fd, "iDroidFileOpenDrafts", FO_O_RDONLY | FO_O_DIRECTORY | FO_O_NOFOLLOW | FO_O_CLOEXEC);
+  close(fd);
+  return sub;
 }
 static void fo_clear_draft(void) {
-  char p[1024]; fo_draft_path(p);
-  int d = fo_dirfd_safe(getenv("HOME") ? getenv("HOME") : "/var/mobile");
-  if (d >= 0) close(d);
-  // unlink via openat on Caches
-  const char *h = getenv("HOME"); if (!h) return;
-  char cdir[960]; snprintf(cdir, sizeof cdir, "%s/Library/Caches", h);
-  int cd = fo_dirfd_safe(cdir);
-  if (cd >= 0) { unlinkat(cd, "iDroidFileOpenDraft.txt", 0); close(cd); }
+  int dir = fo_draft_dir();
+  if (dir >= 0) { unlinkat(dir, FO.draft, 0); close(dir); }
+}
+static id fo_read_draft(int plist) {
+  int dir = fo_draft_dir();
+  if (dir < 0) return 0;
+  int fd = openat(dir, FO.draft, FO_O_RDONLY | FO_O_NOFOLLOW | FO_O_NONBLOCK | FO_O_CLOEXEC);
+  close(dir);
+  if (fd < 0) return 0;
+  struct fo_stat64 st;
+  id result = 0;
+  if (!fstat(fd, &st) && (st.mode & 0170000) == 0100000 && st.uid == geteuid() &&
+      st.size >= 0 && st.size <= 8 * (long long)FO_MB) {
+    size_t n = (size_t)st.size;
+    uint8_t *p = malloc(n + 1);
+    if (p && pread(fd, p, n, 0) == (long)n) {
+      if (!plist) result = [[C(NSString) alloc] initWithBytes:p length:n encoding:4];
+      else if (fo_plist_bounded(p, n) == FO_PL_BPLIST) {
+        id data = [C(NSData) dataWithBytes:p length:n];
+        id obj = [C(NSPropertyListSerialization) propertyListWithData:data options:2 format:0 error:0];
+        if ([obj isKindOfClass:C(NSDictionary)] || [obj isKindOfClass:C(NSArray)]) result = [obj retain];
+      }
+    }
+    free(p);
+  }
+  close(fd);
+  return result;
 }
 static void fo_save_draft_if_dirty(void) {
-  if (!FO.open || !fo_is_dirty_now() || !FO.tv) return;
-  const char *h = getenv("HOME"); if (!h) return;
-  char cdir[960]; snprintf(cdir, sizeof cdir, "%s/Library/Caches", h);
-  mkdir(cdir, 0755);
-  int cd = fo_dirfd_safe(cdir);
-  if (cd < 0) return;
-  id txt = [FO.tv text];
-  const char *u = txt ? [txt UTF8String] : 0;
-  if (u) {
-    int fd = openat(cd, "iDroidFileOpenDraft.txt", FO_O_WRONLY | FO_O_CREAT | FO_O_TRUNC | FO_O_NOFOLLOW | FO_O_CLOEXEC, 0600);
-    if (fd >= 0) { fo_write_all(fd, (const uint8_t *)u, strlen(u)); fsync(fd); close(fd); }
+  if (!FO.open || !fo_is_dirty_now() || FO.file.ro != FO_RO_NONE) return;
+  id data = 0;
+  if (FO.pl_root && !FO.pl_ro)
+    data = [C(NSPropertyListSerialization) dataWithPropertyList:FO.pl_root format:200 options:0 error:0];
+  else if (FO.original_text && FO.tv)
+    data = [(FO.pretty_on ? FO.raw_text : [FO.tv text]) dataUsingEncoding:4];
+  if (!data || [data length] > 8 * FO_MB) return;
+  int dir = fo_draft_dir();
+  if (dir < 0) return;
+  char tmp[64];
+  snprintf(tmp, sizeof tmp, ".draft-%08x%08x", arc4random(), arc4random());
+  int fd = openat(dir, tmp, FO_O_WRONLY | FO_O_CREAT | FO_O_EXCL | FO_O_NOFOLLOW | FO_O_CLOEXEC, 0600);
+  if (fd >= 0) {
+    int ok = fo_write_all(fd, [data bytes], [data length]) && !fsync(fd);
+    if (close(fd) || !ok || renameat(dir, tmp, dir, FO.draft)) unlinkat(dir, tmp, 0);
   }
-  close(cd);
+  close(dir);
 }
 
 static void fo_session_reset(void) {
   FO.arc_cancel = 1;
+  FO.draft[0] = 0;
   fo_file_close(&FO.file);
   [FO.original_text release]; FO.original_text = 0;
   [FO.raw_text release]; FO.raw_text = 0;
@@ -264,11 +304,13 @@ static void fo_save_done_main(void *x) {
   if (rc == FO_SAVE_OK) {
     FO.dirty = 0;
     fo_clear_draft();
+    fo_draft_key();
     if (!FO.pend_is_patch && !FO.pend_is_plist && FO.tv && !FO.pretty_on) {
       [FO.original_text release];
       FO.original_text = [[FO.tv text] copy];
     }
     free(FO.pend_data); FO.pend_data = 0; FO.pend_len = 0;
+    if (!FO.pend_is_patch) [[FO.root_vc navigationItem] setPrompt:L("Saved", "已保存")];
     if (FO.pend_is_patch) fo_load_hex_page(FO.pend_off & ~7ULL);
     fo_say(L("Saved", "已保存"), L("File saved safely (original backed up before first edit).", "已安全保存（首次修改前已备份原件）。"));
     return;
@@ -458,6 +500,7 @@ static void fo_act_text_page(struct fo_blk *b, id act) {
 }
 static void fo_act_switch_hex(struct fo_blk *b, id act) {
   (void)b; (void)act;
+  if (fo_is_dirty_now()) { fo_say(L("Unsaved Changes", "有未保存的修改"), L("Save before switching to hex.", "切换十六进制前请先保存。")); return; }
   FO.kind = FO_HEX;
   fo_load_hex_page(0);
 }
@@ -471,12 +514,12 @@ struct fo_text_res {
   uint8_t bom[4];
   int64_t off;
   size_t used;
-  id text;
+  id text, draft;
 };
 static void fo_text_done_main(void *x) {
   struct fo_text_res *r = (struct fo_text_res *)x;
   fo_set_busy(0);
-  if (!FO.open || !FO.tv) { [r->text release]; free(r); return; }
+  if (!FO.open || !FO.tv) { [r->text release]; [r->draft release]; free(r); return; }
   if (!r->ok) {
     [FO.tv setEditable:0];
     [FO.tv setText:L("Cannot decode as text. Switch to Hex Editor.", "无法按文本解码，请改用十六进制查看。")];
@@ -491,12 +534,15 @@ static void fo_text_done_main(void *x) {
   FO.pretty_on = 0;
   [FO.original_text release]; FO.original_text = r->editable ? [r->text copy] : 0;
   [FO.tv setEditable:r->editable];
-  [FO.tv setText:r->text];
+  [FO.tv setText:r->draft ? r->draft : r->text];
+  int recovered = r->draft != 0;
+  [r->draft release];
   [FO.tv scrollRangeToVisible:(fo_range){ 0, 0 }];
   [r->text release];
 
   char pr[160];
-  if (r->big) snprintf(pr, sizeof pr, fo_zh ? "分段只读 · %s · %lld / %lld B" : "Chunked read only · %s · %lld / %lld B", fo_enc_name(r->enc), (long long)r->off, FO.file.st.size);
+  if (recovered) snprintf(pr, sizeof pr, "%s", fo_zh ? "已恢复草稿 · 未保存" : "Recovered draft · Not saved");
+  else if (r->big) snprintf(pr, sizeof pr, fo_zh ? "分段只读 · %s · %lld / %lld B" : "Chunked read only · %s · %lld / %lld B", fo_enc_name(r->enc), (long long)r->off, FO.file.st.size);
   else if (FO.file.ro != FO_RO_NONE) snprintf(pr, sizeof pr, "%s", [fo_ro_label(FO.file.ro) UTF8String]);
   else snprintf(pr, sizeof pr, "%s · %s", fo_enc_name(r->enc), r->nl == FO_NL_CRLF ? "CRLF" : r->nl == FO_NL_CR ? "CR" : "LF");
   [[FO.root_vc navigationItem] setPrompt:fo_str(pr)];
@@ -560,6 +606,7 @@ static void fo_text_bg(void *x) {
       // Only editable when small, writable, and round-trip encodable
       r->editable = (!big && FO.file.ro == FO_RO_NONE);
       r->text = s;
+      if (r->editable) r->draft = fo_read_draft(0);
       // Auto-pretty JSON/XML view-only if small and user opened specifically as JSON/XML? Keep editable text first and offer Pretty View toggle!
     }
   }
