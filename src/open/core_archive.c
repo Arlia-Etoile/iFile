@@ -14,6 +14,9 @@ int openat(int, const char *, int, ...);
 int mkdirat(int, const char *, unsigned short);
 int unlinkat(int, const char *, int);
 int fchmod(int, unsigned short);
+int fsync(int);
+int renameat(int, const char *, int, const char *);
+unsigned arc4random(void);
 int close(int);
 long write(int, const void *, size_t);
 int *__error(void);
@@ -747,13 +750,17 @@ fo_arc_status fo_arc_extract_to_dir(const uint8_t *src, size_t src_len, const fo
     }
     if (e->size > ARC_MAX_EXTRACT_TOTAL - written_total) { close(dfd); final_st = FO_ARC_TOO_LARGE; break; }
 
+    char tmp[48];
+    const char *target = leaf;
     int fd = openat(dfd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, e->mode);
     if (fd < 0 && errno == EEXIST) {
       int dec = ow_cb ? ow_cb(clean, cb_ctx) : 0;
       if (dec < 0) { close(dfd); final_st = FO_ARC_CANCELED; break; }
       if (dec == 0) { close(dfd); if (skipped_files) (*skipped_files)++; continue; }
-      unlinkat(dfd, leaf, 0);
-      fd = openat(dfd, leaf, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, e->mode);
+      // Keep the existing file until its replacement is complete.
+      snprintf(tmp, sizeof tmp, ".fo-arc-%08x%08x", arc4random(), arc4random());
+      target = tmp;
+      fd = openat(dfd, target, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
     }
     if (fd < 0) {
       int er = errno; close(dfd);
@@ -763,19 +770,21 @@ fo_arc_status fo_arc_extract_to_dir(const uint8_t *src, size_t src_len, const fo
     uint8_t *data = 0; size_t dlen = 0;
     fo_arc_status es = fo_arc_extract_entry(src, src_len, list, i, 32 * FO_MB, &data, &dlen);
     if (es != FO_ARC_OK) {
-      close(fd); unlinkat(dfd, leaf, 0); close(dfd);
+      close(fd); unlinkat(dfd, target, 0); close(dfd);
       final_st = es; break;
     }
     size_t off = 0; int werr = 0;
     while (off < dlen) {
       long w = write(fd, data + off, dlen - off);
-      if (w <= 0) { werr = errno; break; }
+      if (w <= 0) { werr = w < 0 ? errno : -1; break; }
       off += (size_t)w;
     }
-    fchmod(fd, e->mode);
-    close(fd); free(data);
+    if (!werr && (fchmod(fd, e->mode & 0777) || (target == tmp && fsync(fd)))) werr = errno;
+    if (close(fd) && !werr) werr = errno;
+    free(data);
+    if (!werr && target == tmp && renameat(dfd, tmp, dfd, leaf)) werr = errno;
     if (werr) {
-      unlinkat(dfd, leaf, 0); close(dfd);
+      unlinkat(dfd, target, 0); close(dfd);
       final_st = (werr == ENOSPC) ? FO_ARC_ENOSPC : FO_ARC_ERR;
       break;
     }

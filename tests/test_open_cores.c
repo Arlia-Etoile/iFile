@@ -276,6 +276,12 @@ static void test_compression(void) {
   printf("test_compression OK\n");
 }
 
+static int replace_entry(const char *path, void *ctx) {
+  (void)ctx;
+  assert(!strcmp(path, "sub/hi.txt"));
+  return 1;
+}
+
 static void test_archive(void) {
   char clean[1024];
   assert(fo_arc_safe_path("./a/b/c.txt", clean, sizeof clean) && !strcmp(clean, "a/b/c.txt"));
@@ -344,7 +350,20 @@ static void test_archive(void) {
   char fp[256], sd[256];
   snprintf(fp, sizeof fp, "%s/sub/hi.txt", dir);
   snprintf(sd, sizeof sd, "%s/sub", dir);
-  unlink(fp); rmdir(sd); rmdir(dir);
+  int fd = open(fp, O_WRONLY | O_TRUNC);
+  assert(fd >= 0 && write(fd, "old", 3) == 3 && !close(fd));
+  uint64_t original_offset = list.items[0].offset;
+  list.items[0].offset = p;
+  assert(fo_arc_extract_to_dir(zip, p, &list, dir, replace_entry, 0, 0, &nf, &sk) != FO_ARC_OK);
+  char check[128];
+  fd = open(fp, O_RDONLY);
+  assert(fd >= 0 && read(fd, check, sizeof check) == 3 && !memcmp(check, "old", 3) && !close(fd));
+  list.items[0].offset = original_offset;
+  assert(fo_arc_extract_to_dir(zip, p, &list, dir, replace_entry, 0, 0, &nf, &sk) == FO_ARC_OK);
+  assert(nf == 1 && sk == 0);
+  fd = open(fp, O_RDONLY);
+  assert(fd >= 0 && read(fd, check, sizeof check) == (long)dl1 && !memcmp(check, d1, dl1) && !close(fd));
+  assert(!unlink(fp) && !rmdir(sd) && !rmdir(dir));
   fo_arc_free(&list);
   printf("test_archive OK\n");
 }
