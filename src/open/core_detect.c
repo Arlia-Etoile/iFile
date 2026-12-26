@@ -103,7 +103,9 @@ static size_t skip_ws_bom(const uint8_t *h, size_t n) {
 }
 
 fo_kind fo_detect(const uint8_t *h, size_t n, const char *ext) {
+  int md = fo_ieq(ext, "md") || fo_ieq(ext, "markdown") || fo_ieq(ext, "mdown") || fo_ieq(ext, "mkd");
   if (!h || !n) {
+    if (md) return FO_MD;
     if (fo_ieq(ext, "plist") || fo_ieq(ext, "strings")) return FO_PLIST;
     if (fo_ieq(ext, "json")) return FO_JSON;
     if (fo_ieq(ext, "xml")) return FO_XML;
@@ -148,6 +150,7 @@ fo_kind fo_detect(const uint8_t *h, size_t n, const char *ext) {
   int bom = 0;
   if (fo_ieq(ext, "bin") && !(n >= 2 && ((h[0] == 255 && h[1] == 254) || (h[0] == 254 && h[1] == 255)))) return FO_HEX;
   int enc = fo_text_encoding(h, n, &bom);
+  if (md && (enc != FO_ENC_BIN || (n >= 4096 && fo_text_encoding(h, n - 1, &bom) != FO_ENC_BIN))) return FO_MD;
   if (enc != FO_ENC_BIN) {
     size_t i = skip_ws_bom(h, n);
     if (enc == FO_ENC_UTF8 && i < n) {
@@ -180,9 +183,9 @@ fo_kind fo_detect(const uint8_t *h, size_t n, const char *ext) {
 int fo_should_intercept_tap(const uint8_t *h, size_t n, const char *ext) {
   if (fo_is_preview_native(h, n, ext)) return 0;
   fo_kind k = fo_detect(h, n, ext);
-  // Leave plain .txt / .md / .csv / .zip to native Files tap (QuickLook/unarchive), intercept what Preview fails on!
+  // Leave plain .txt / .csv / .zip to native Files tap (QuickLook/unarchive), intercept what Preview fails on!
   if (k == FO_NONE) return 0;
-  if (k == FO_TEXT && (fo_ieq(ext, "txt") || fo_ieq(ext, "md") || fo_ieq(ext, "csv"))) return 0;
+  if (k == FO_TEXT && (fo_ieq(ext, "txt") || fo_ieq(ext, "csv"))) return 0;
   if (k == FO_ARCHIVE && fo_ieq(ext, "zip")) return 0;
   return 1;
 }

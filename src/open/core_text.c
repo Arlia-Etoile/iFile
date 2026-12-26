@@ -105,6 +105,39 @@ int fo_text_apply_newline(const char *s, size_t n, int style, fo_buf *out) {
   return !out->oom && !out->truncated;
 }
 
+static size_t fo_break_count(const char *s, size_t n) {
+  size_t count = 0;
+  for (size_t i = 0; i < n; ++i) {
+    if (s[i] == '\r' || s[i] == '\n') ++count;
+    if (s[i] == '\r' && i + 1 < n && s[i+1] == '\n') ++i;
+  }
+  return count;
+}
+
+// When line counts agree, retain each original terminator even if UIKit normalized it.
+int fo_text_preserve_breaks(const char *s, size_t n, const char *old, size_t m, int style, fo_buf *out) {
+  if (!s || !old || !out) return 0;
+  int paired = fo_break_count(s,n) == fo_break_count(old,m);
+  size_t cursor = 0, start = 0;
+  for (size_t i = 0; i < n; ++i) {
+    if (s[i] != '\n' && s[i] != '\r') continue;
+    if (!fo_buf_put(out, s + start, i - start)) return 0;
+    int crlf = s[i] == '\r' && i+1<n && s[i+1] == '\n';
+    if (paired) {
+      while (cursor < m && old[cursor] != '\r' && old[cursor] != '\n') ++cursor;
+      if (cursor >= m) return 0;
+      size_t width = old[cursor] == '\r' && cursor+1<m && old[cursor+1] == '\n' ? 2 : 1;
+      if (!fo_buf_put(out, old+cursor, width)) return 0;
+      cursor += width;
+    } else if (s[i] == '\r') {
+      if (!fo_buf_put(out,s+i,crlf ? 2 : 1)) return 0;
+    } else if (!fo_text_apply_newline("\n",1,style,out)) return 0;
+    if (crlf) ++i;
+    start = i+1;
+  }
+  return fo_buf_put(out, s+start, n-start);
+}
+
 size_t fo_line_offset(const char *s, size_t n, size_t line_1based) {
   if (line_1based <= 1) return 0;
   size_t cur = 1;

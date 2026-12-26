@@ -42,6 +42,7 @@ static void fo_menu_act(struct fo_blk *b, id act) {
 
 static const char *fo_kind_en(fo_kind k) {
   switch (k) {
+    case FO_MD:      return "Markdown";
     case FO_TEXT:    return "Text Editor";
     case FO_PLIST:   return "Property List";
     case FO_HEX:     return "Hex Editor";
@@ -58,6 +59,7 @@ static const char *fo_kind_en(fo_kind k) {
 }
 static const char *fo_kind_zh(fo_kind k) {
   switch (k) {
+    case FO_MD:      return "Markdown 阅读与编辑";
     case FO_TEXT:    return "文本编辑器";
     case FO_PLIST:   return "属性列表";
     case FO_HEX:     return "十六进制";
@@ -74,6 +76,7 @@ static const char *fo_kind_zh(fo_kind k) {
 }
 static id fo_kind_icon(fo_kind k) {
   switch (k) {
+    case FO_MD:      return @"text.book.closed";
     case FO_TEXT:    return @"doc.text";
     case FO_PLIST:   return @"list.bullet.indent";
     case FO_HEX:     return @"number.square";
@@ -115,11 +118,11 @@ static id fo_build_open_menu(struct fo_menu_rec *q) {
   }
 
   fo_kind best = fo_quick_detect_path(q->path);
-  fo_kind order[12];
+  fo_kind order[FO_MD + 1];
   int cnt = 0;
   if (best != FO_NONE) order[cnt++] = best;
   static const fo_kind all[] = {
-    FO_TEXT, FO_PLIST, FO_HEX, FO_SQLITE, FO_JSON, FO_XML, FO_LOG, FO_ARCHIVE, FO_PKG, FO_MACHO, FO_FONT
+    FO_TEXT, FO_MD, FO_PLIST, FO_HEX, FO_SQLITE, FO_JSON, FO_XML, FO_LOG, FO_ARCHIVE, FO_PKG, FO_MACHO, FO_FONT
   };
   for (unsigned i = 0; i < sizeof all / sizeof *all; ++i) {
     if (all[i] == best) continue;

@@ -17,6 +17,7 @@ Ivar class_getInstanceVariable(Class, const char *);
 #include "open/core_base.h"
 #include "open/core_detect.c"
 #include "open/core_text.c"
+#include "open/core_md.c"
 #include "open/core_plist.c"
 #include "open/core_hex.c"
 #include "open/core_sqlite.c"
@@ -82,7 +83,18 @@ typedef struct { double x, y; } fo_size;
 typedef struct { fo_size origin, size; } fo_rect;
 typedef struct { unsigned long location, length; } fo_range;
 
+typedef struct { double top, left, bottom, right; } fo_inset;
 @interface NSObject (FileOpenGeom)
+-(id)initWithString:(id)s attributes:(id)a;
+-(void)appendAttributedString:(id)s;
+-(void)setAttributedText:(id)s;
+-(id)italicSystemFontOfSize:(double)s;
+-(id)secondarySystemBackgroundColor; -(id)systemBlueColor;
+-(void)setTextContainerInset:(fo_inset)i;
+-(id)substringWithRange:(fo_range)r;
+-(id)stringByReplacingCharactersInRange:(fo_range)r withString:(id)s;
+@end
+@interface NSObject (FileOpenMore)
 -(fo_rect)bounds; -(fo_rect)frame; -(void)setFrame:(fo_rect)r;
 -(id)initWithFrame:(fo_rect)r; -(void)setContentSize:(fo_size)s; -(void)setSize:(fo_size)s;
 -(fo_range)selectedRange; -(void)setSelectedRange:(fo_range)r; -(void)scrollRangeToVisible:(fo_range)r;
@@ -119,7 +131,7 @@ static void fo_open_dispatch_main(void *x) {
   FO.kind = k;
   fo_draft_key();
 
-  if (FO.file.st.size == 0 && k != FO_TEXT && k != FO_JSON && k != FO_XML && k != FO_LOG) {
+  if (FO.file.st.size == 0 && k != FO_MD && k != FO_TEXT && k != FO_JSON && k != FO_XML && k != FO_LOG) {
     fo_set_busy(0);
     [FO.tv setEditable:0];
     [FO.tv setText:L("Empty file (0 bytes).", "空文件（0 字节）。")];
@@ -138,6 +150,7 @@ static void fo_open_dispatch_main(void *x) {
     case FO_MACHO:   fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_macho_bg); break;
     case FO_FONT:    fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_font_bg); break;
     case FO_LOG:     fo_load_text_chunk(FO.file.st.size > 2 * FO_MB ? fo_tail_offset(FO.file.st.size, 65536) : 0, 0); break;
+    case FO_MD:
     case FO_JSON:
     case FO_XML:
     case FO_TEXT:

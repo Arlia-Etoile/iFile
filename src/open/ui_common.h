@@ -520,7 +520,8 @@ static void fo_act_text_save(struct fo_blk *b, id act) {
   const char *u = [utf8 length] ? [utf8 bytes] : "";
   // Restore original newline style (CRLF / CR / LF)
   fo_buf nlbuf; fo_buf_init(&nlbuf, 4 * FO_MB);
-  if (!fo_text_apply_newline(u, [utf8 length], FO.nl_style, &nlbuf)) {
+  id base = [FO.original_text dataUsingEncoding:4];
+  if (!fo_text_preserve_breaks(u, [utf8 length], [base length] ? [base bytes] : "", [base length], FO.nl_style, &nlbuf)) {
     fo_buf_free(&nlbuf);
     fo_say(L("Not Saved", "未保存"), L("Text too large to save.", "文本超出保存上限。"));
     return;
@@ -600,6 +601,8 @@ static void fo_text_buttons(void) {
   [nav setRightBarButtonItems:buttons];
 }
 
+#include "ui_md.h"
+
 struct fo_text_res {
   int ok, enc, bom_len, nl, big, editable;
   uint8_t bom[4];
@@ -659,7 +662,8 @@ static void fo_text_done_main(void *x) {
   [a addObject:fo_tool_act(L("Font Size", "字号"), @"textformat.size", (void *)fo_act_font, 0, 0)];
   if (!FO.member) [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
   [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
-  if (r->editable) fo_text_buttons();
+  if (FO.kind == FO_MD && !r->big) md_render();
+  else if (r->editable) fo_text_buttons();
   free(r);
 }
 

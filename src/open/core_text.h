@@ -37,3 +37,5 @@ int fo_xml_pretty(const char *in, size_t n, fo_buf *out);
 
 // Safe tail start offset for large logs.
 int64_t fo_tail_offset(int64_t file_size, int64_t window);
+
+int fo_text_preserve_breaks(const char *, size_t, const char *, size_t, int, fo_buf *);

@@ -8,14 +8,15 @@ typedef enum {
   FO_TEXT = 1,     // Plain text / source / config viewer & editor
   FO_PLIST = 2,    // Property List (bplist / XML / OpenStep / .strings / .mobileprovision)
   FO_HEX = 3,      // Arbitrary binary hex viewer & editor
-  FO_SQLITE = 4,   // SQLite read-only viewer
+  FO_SQLITE = 4,   // SQLite browser
   FO_JSON = 5,     // JSON formatted view & text edit
   FO_XML = 6,      // XML formatted view & text edit
   FO_LOG = 7,      // Log tail viewer & text edit
   FO_ARCHIVE = 8,  // Archive browser & safe extractor (zip/tar/gz/bz2/xz/zst/7z/rar)
-  FO_PKG = 9,      // Package inspector (.deb / .ipa, read-only + Share)
-  FO_MACHO = 10,   // Mach-O binary inspector (read-only)
-  FO_FONT = 11     // TTF / OTF / TTC font previewer
+  FO_PKG = 9,      // Package inspector (.deb / .ipa, metadata + Share)
+  FO_MACHO = 10,   // Mach-O binary inspector
+  FO_FONT = 11,    // TTF / OTF / TTC font previewer
+  FO_MD = 12
 } fo_kind;
 
 // Returns 1 if iOS Preview / QuickLook natively renders this file (images, PDF, audio/video, Office, HTML).

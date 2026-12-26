@@ -16,6 +16,22 @@
 #include "open/core_sqlite.h"
 #include "open/core_archive.h"
 #include "open/core_macho.h"
+#include "open/core_md.h"
+
+static void test_markdown(void) {
+  const char *s = "# Title\r\n- [x] **done**\n> quote\n~~~\n*raw*\n~~~\n[link](local)\n";
+  assert(fo_detect((const uint8_t *)s, strlen(s), "MD") == FO_MD);
+  assert(fo_detect(NULL, 0, "markdown") == FO_MD);
+  assert(fo_should_intercept_tap((const uint8_t *)s, strlen(s), "md"));
+  fo_md_doc doc;
+  assert(fo_md_parse(s, strlen(s), &doc));
+  assert(doc.count && doc.spans[0].style == MD_H1);
+  assert(strstr(doc.text.data, "done") && strstr(doc.text.data, "*raw*") && strstr(doc.text.data, "link (local)"));
+  assert(!strstr(doc.text.data, "**done**"));
+  fo_md_free(&doc);
+  assert(fo_md_parse("",0,&doc)); fo_md_free(&doc);
+  puts("test_markdown OK");
+}
 
 static void test_detect(void) {
   const uint8_t png[] = {0x89,'P','N','G','\r','\n',0x1a,'\n',0,0,0,13};
@@ -74,6 +90,10 @@ static void test_detect(void) {
 }
 
 static void test_text(void) {
+  fo_buf mixed; fo_buf_init(&mixed, 128);
+  assert(fo_text_preserve_breaks("Title2\nA\nB\n", 11, "Title\nA\rB\r\n", 11, FO_NL_LF, &mixed));
+  assert(mixed.len == 12 && !memcmp(mixed.data, "Title2\nA\rB\r\n", 12));
+  fo_buf_free(&mixed);
   int bom = 0;
   assert(fo_text_encoding((const uint8_t *)"\xef\xbb\xbf""hi", 5, &bom) == FO_ENC_UTF8 && bom == 3);
   assert(fo_text_encoding((const uint8_t *)"\xff\xfe""a\0", 4, &bom) == FO_ENC_UTF16LE && bom == 2);
@@ -437,6 +457,7 @@ static void test_macho(void) {
 
 int main(void) {
   test_detect();
+  test_markdown();
   test_text();
   test_plist();
   test_hex();
@@ -445,6 +466,6 @@ int main(void) {
   test_archive();
   test_optional_archives();
   test_macho();
-  printf("ALL 7 OPEN CORES UNIT TESTS PASSED\n");
+  printf("ALL 8 OPEN CORES UNIT TESTS PASSED\n");
   return 0;
 }
