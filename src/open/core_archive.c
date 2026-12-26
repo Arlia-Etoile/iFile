@@ -98,6 +98,11 @@ fo_arc_fmt fo_arc_detect(const uint8_t *b, size_t n, const char *ext) {
   return FO_ARC_UNKNOWN;
 }
 
+static size_t arc_initial_capacity(size_t n, size_t factor, size_t minimum, size_t limit) {
+  if (limit <= minimum || n > limit / factor) return limit;
+  return n * factor < minimum ? minimum : n * factor;
+}
+
 // --- Dynamic zlib / bz2 / lzma / libcompression loaders ---
 typedef struct {
   const uint8_t *next_in; unsigned avail_in; unsigned long total_in;
@@ -134,14 +139,13 @@ static int zlib_load(void) {
 
 static fo_arc_status zlib_inflate_buf(const uint8_t *in, size_t in_len, int wbits,
                                       size_t max_out, uint8_t **out, size_t *out_len) {
+  if (!max_out) return FO_ARC_TOO_LARGE;
   if (!zlib_load()) return FO_ARC_UNSUPPORTED;
   if (in_len > 0x7fffffffU) return FO_ARC_TOO_LARGE;
   fo_z_stream zs;
   memset(&zs, 0, sizeof zs);
   if (ZLIB.init2(&zs, wbits, "1.2.12", (int)sizeof(fo_z_stream)) != 0) return FO_ARC_ERR;
-  size_t cap = in_len < 4096 ? 4096 : (in_len > max_out / 2 ? max_out : in_len * 2);
-  if (cap > max_out) cap = max_out;
-  if (!cap) cap = 1;
+  size_t cap = arc_initial_capacity(in_len, 2, 4096, max_out);
   uint8_t *buf = (uint8_t *)malloc(cap);
   if (!buf) { ZLIB.end(&zs); return FO_ARC_ERR; }
   zs.next_in = in;
@@ -191,7 +195,7 @@ static fo_arc_status bz2_decompress_buf(const uint8_t *in, size_t in_len, size_t
   if (!init || !decomp || !end) return FO_ARC_UNSUPPORTED;
   fo_bz_stream s; memset(&s, 0, sizeof s);
   if (init(&s, 0, 0) != 0) return FO_ARC_ERR;
-  size_t cap = in_len * 2 < 4096 ? 4096 : (in_len * 2 > max_out ? max_out : in_len * 2);
+  size_t cap = arc_initial_capacity(in_len, 2, 4096, max_out);
   uint8_t *buf = (uint8_t *)malloc(cap);
   if (!buf) { end(&s); return FO_ARC_ERR; }
   s.next_in = (char *)in; s.avail_in = (unsigned)in_len;
@@ -205,11 +209,13 @@ static fo_arc_status bz2_decompress_buf(const uint8_t *in, size_t in_len, size_t
       buf = nb; cap = nc;
     }
     s.next_out = (char *)(buf + total);
-    s.avail_out = (unsigned)(cap - total);
+    s.avail_out = (unsigned)(cap - total > 0x40000000U ? 0x40000000U : cap - total);
+    unsigned before = s.avail_in;
+    size_t written = total;
     int rc = decomp(&s);
     total = (size_t)((uint8_t *)s.next_out - buf);
     if (rc == 4) break; // BZ_STREAM_END
-    if (rc != 0) { free(buf); end(&s); return FO_ARC_ERR; }
+    if (rc != 0 || (before == s.avail_in && written == total)) { free(buf); end(&s); return FO_ARC_ERR; }
   }
   end(&s);
   *out = buf; *out_len = total;
@@ -224,6 +230,12 @@ typedef struct {
 } fo_comp_stream;
 
 static fo_arc_status xz_decompress_buf(const uint8_t *in, size_t in_len, size_t max_out, uint8_t **out, size_t *out_len) {
+  // Reject incomplete XZ footers before a buffer error triggers repeated growth.
+  // Stream padding consists of zero bytes in groups of four.
+  size_t end = in_len;
+  while (end && !in[end - 1]) --end;
+  if ((in_len & 3) || (end & 3) || end < 32 || in[end - 2] != 'Y' || in[end - 1] != 'Z')
+    return FO_ARC_ERR;
 #ifdef __APPLE__
   void *h = dlopen("/usr/lib/libcompression.dylib", 1);
   if (!h) return FO_ARC_UNSUPPORTED;
@@ -233,7 +245,7 @@ static fo_arc_status xz_decompress_buf(const uint8_t *in, size_t in_len, size_t 
   if (!c_init || !c_proc || !c_dest) return FO_ARC_UNSUPPORTED;
   fo_comp_stream s; memset(&s, 0, sizeof s);
   if (c_init(&s, 1 /* DECODE */, 0x306 /* LZMA */) != 0) return FO_ARC_ERR;
-  size_t cap = in_len * 3 < 8192 ? 8192 : (in_len * 3 > max_out ? max_out : in_len * 3);
+  size_t cap = arc_initial_capacity(in_len, 3, 8192, max_out);
   uint8_t *buf = (uint8_t *)malloc(cap);
   if (!buf) { c_dest(&s); return FO_ARC_ERR; }
   s.src_ptr = in; s.src_size = in_len;
@@ -247,10 +259,11 @@ static fo_arc_status xz_decompress_buf(const uint8_t *in, size_t in_len, size_t 
       buf = nb; cap = nc;
     }
     s.dst_ptr = buf + total; s.dst_size = cap - total;
+    size_t before = s.src_size, written = total;
     int rc = c_proc(&s, 1 /* FINALIZE */);
     total = (size_t)(s.dst_ptr - buf);
     if (rc == 1 /* END */) break;
-    if (rc != 0 /* OK */) { free(buf); c_dest(&s); return FO_ARC_ERR; }
+    if (rc != 0 || (before == s.src_size && written == total)) { free(buf); c_dest(&s); return FO_ARC_ERR; }
   }
   c_dest(&s);
   *out = buf; *out_len = total;
@@ -258,16 +271,18 @@ static fo_arc_status xz_decompress_buf(const uint8_t *in, size_t in_len, size_t 
 #else
   void *h = dlopen("liblzma.so.5", 1);
   if (!h) return FO_ARC_UNSUPPORTED;
-  int (*buf_dec)(uint64_t *, uint32_t, const uint8_t *, size_t *, size_t, uint8_t *, size_t *, size_t) =
-      (int (*)(uint64_t *, uint32_t, const uint8_t *, size_t *, size_t, uint8_t *, size_t *, size_t))dlsym(h, "lzma_stream_buffer_decode");
+  // The allocator argument precedes the input buffer, even with default allocation.
+  typedef int (*decode_fn)(uint64_t *, uint32_t, const void *, const uint8_t *,
+                           size_t *, size_t, uint8_t *, size_t *, size_t);
+  decode_fn buf_dec = (decode_fn)dlsym(h, "lzma_stream_buffer_decode");
   if (!buf_dec) return FO_ARC_UNSUPPORTED;
-  size_t cap = in_len * 4 < 8192 ? 8192 : (in_len * 4 > max_out ? max_out : in_len * 4);
+  size_t cap = arc_initial_capacity(in_len, 4, 8192, max_out);
   for (;;) {
     uint8_t *buf = (uint8_t *)malloc(cap);
     if (!buf) return FO_ARC_ERR;
     uint64_t memlim = 64 * FO_MB;
     size_t ip = 0, op = 0;
-    int rc = buf_dec(&memlim, 0, in, &ip, in_len, buf, &op, cap);
+    int rc = buf_dec(&memlim, 0, 0, in, &ip, in_len, buf, &op, cap);
     if (rc == 0) { *out = buf; *out_len = op; return FO_ARC_OK; }
     free(buf);
     if (rc == 10 /* LZMA_BUF_ERROR */ && cap < max_out) {
@@ -284,6 +299,7 @@ fo_arc_status fo_arc_decompress(fo_arc_fmt fmt, const uint8_t *in, size_t in_len
   if (!in || !in_len || !out || !out_len || !max_out) return FO_ARC_ERR;
   *out = 0; *out_len = 0;
   if (fmt == FO_ARC_GZIP) return zlib_inflate_buf(in, in_len, 16 + 15, max_out, out, out_len);
+  if (fmt == FO_ARC_BZIP2 && in_len > 0xffffffffU) return FO_ARC_TOO_LARGE;
   if (fmt == FO_ARC_BZIP2) return bz2_decompress_buf(in, in_len, max_out, out, out_len);
   if (fmt == FO_ARC_XZ) return xz_decompress_buf(in, in_len, max_out, out, out_len);
   return FO_ARC_UNSUPPORTED;
