@@ -29,6 +29,7 @@ int fcopyfile(int, int, void *, unsigned);
 int unlinkat(int, const char *, int);
 int renameat(int, const char *, int, const char *);
 int mkdir(const char *, unsigned short);
+long pwrite(int, const void *, size_t, long long);
 long pread(int, void *, size_t, long long);
 long write(int, const void *, size_t);
 long readlink(const char *, char *, size_t);
@@ -243,7 +244,7 @@ static int fo_ensure_backup(fo_file *f) {
     closedir(dp);
     if (count < 8 && total <= 64LL * (long long)FO_MB) break;
     if (!oldest[0]) { close(dfd); return 0; }
-    unlinkat(dfd, oldest, 0);
+    if (pass == 15 || unlinkat(dfd, oldest, 0)) { close(dfd); return 0; }
   }
 
   char nm[64];
@@ -324,13 +325,8 @@ static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int
   struct fo_stat64 cs;
   int ok = (chk >= 0 && !fstat(chk, &cs) && fo_stat_same(&cs, &f->st) && !renameat(dfd, tmp, dfd, sl + 1));
   if (chk >= 0) close(chk);
+  if (!ok) { close(tfd); unlinkat(dfd, tmp, 0); close(dfd); return FO_SAVE_CHANGED; }
   close(dfd);
-  if (!ok) {
-    close(tfd);
-    int d2 = fo_dirfd_safe(parent);
-    if (d2 >= 0) { unlinkat(d2, tmp, 0); close(d2); }
-    return FO_SAVE_CHANGED;
-  }
   close(f->fd);
   f->fd = tfd;
   f->st = ts;
@@ -342,7 +338,7 @@ static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int
 static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, size_t plen_bytes, int allow_inplace) {
   if (!f || f->fd < 0 || f->ro != FO_RO_NONE) return FO_SAVE_READONLY;
   if (!patch || !plen_bytes || off > (uint64_t)f->st.size || plen_bytes > (uint64_t)f->st.size - off) return FO_SAVE_WRITE_FAIL;
-  if (f->st.size <= 4 * (long long)FO_MB) {
+  if (!allow_inplace && f->st.size <= 4 * (long long)FO_MB) {
     uint8_t *buf = (uint8_t *)malloc((size_t)f->st.size);
     if (!buf) return FO_SAVE_WRITE_FAIL;
     if (pread(f->fd, buf, (size_t)f->st.size, 0) != f->st.size) { free(buf); return FO_SAVE_WRITE_FAIL; }
@@ -351,10 +347,10 @@ static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, 
     free(buf);
     return rc;
   }
-  // Larger than 4 MB (up to 32 MB backup cap): stream in 32 KB chunks
+  // Recheck before a streamed copy or a confirmed in-place patch.
   fo_file fresh;
   if (fo_file_open(f->real_path, &fresh) != FO_INSPECT_OK) return FO_SAVE_CHANGED;
-  int same = (fresh.ro == FO_RO_NONE) && fo_stat_same(&f->st, &fresh.st);
+  int same = (fresh.ro == FO_RO_NONE) && fo_stat_same(&f->st, &fresh.st) && !strcmp(f->real_path, fresh.real_path);
   fo_file_close(&fresh);
   if (!same) return FO_SAVE_CHANGED;
   if (f->st.nlink > 1 && !allow_inplace) return FO_SAVE_NEED_INPLACE_LINK;
@@ -366,6 +362,23 @@ static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, 
   memcpy(parent, f->real_path, pl); parent[pl] = 0;
   int dfd = fo_dirfd_safe(parent);
   if (dfd < 0) return FO_SAVE_WRITE_FAIL;
+  if (allow_inplace) {
+    int wfd = openat(dfd, sl + 1, FO_O_RDWR | FO_O_NOFOLLOW | FO_O_NONBLOCK | FO_O_CLOEXEC);
+    close(dfd);
+    if (wfd < 0) return FO_SAVE_WRITE_FAIL;
+    struct fo_stat64 cur;
+    if (fstat(wfd, &cur) || !fo_stat_same(&cur, &f->st)) { close(wfd); return FO_SAVE_CHANGED; }
+    size_t done = 0;
+    while (done < plen_bytes) {
+      long n = pwrite(wfd, patch + done, plen_bytes - done, (long long)(off + done));
+      if (n <= 0) { close(wfd); return FO_SAVE_WRITE_FAIL; }
+      done += (size_t)n;
+    }
+    int ok = !fsync(wfd) && !fstat(wfd, &cur);
+    if (close(wfd) || !ok) return FO_SAVE_WRITE_FAIL;
+    f->st = cur;
+    return FO_SAVE_OK;
+  }
   char tmp[64]; snprintf(tmp, sizeof tmp, ".fo-%08x%08x", arc4random(), arc4random());
   int tfd = openat(dfd, tmp, FO_O_RDWR | FO_O_CREAT | FO_O_EXCL | FO_O_NOFOLLOW | FO_O_CLOEXEC, 0600);
   if (tfd < 0) { close(dfd); return FO_SAVE_WRITE_FAIL; }
@@ -382,7 +395,8 @@ static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, 
     pos += chunk;
   }
   struct fo_stat64 ts;
-  if (!ok || fcopyfile(f->fd, tfd, 0, 7) || fsync(tfd) || fstat(tfd, &ts) || ts.size != f->st.size) {
+  if (!ok || fcopyfile(f->fd, tfd, 0, 7) || fsync(tfd) || fstat(tfd, &ts) || ts.size != f->st.size ||
+      ts.uid != f->st.uid || ts.gid != f->st.gid || ts.mode != f->st.mode) {
     close(tfd); unlinkat(dfd, tmp, 0); close(dfd);
     return ok ? FO_SAVE_NEED_INPLACE_META : FO_SAVE_WRITE_FAIL;
   }
@@ -393,5 +407,6 @@ static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, 
   if (!ren) { close(tfd); unlinkat(dfd, tmp, 0); close(dfd); return FO_SAVE_CHANGED; }
   close(dfd);
   close(f->fd); f->fd = tfd; f->st = ts;
+  if (fstat(tfd, &f->st)) f->ro = FO_RO_PERM;
   return FO_SAVE_OK;
 }

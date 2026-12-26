@@ -273,15 +273,15 @@ static void fo_save_done_main(void *x) {
   }
   if (rc == FO_SAVE_NEED_INPLACE_LINK) {
     fo_confirm(L("Hard-Linked File", "硬链接文件"),
-               L("This file has multiple hard links. Atomic replacement would break them. Write in place instead? (A backup copy has been saved.)",
-                 "此文件有多个硬链接，原子替换会断开链接。改为就地写入吗？（已先保留原件备份）"),
+               L("This file has multiple hard links. Atomic replacement would break them. Write in place? All links will change. An interrupted write may leave partial data.",
+                 "此文件有多个硬链接，原子替换会断开链接。就地写入会更改全部链接的内容，中断时可能只写入一部分。继续吗？"),
                L("Write In Place", "就地写入"), 1, fo_confirm_inplace, 0);
     return;
   }
   if (rc == FO_SAVE_NEED_INPLACE_META) {
     fo_confirm(L("Metadata Could Not Be Preserved", "无法保留全部属性"),
-               L("Permissions, xattrs, or ACL could not be copied to the temporary file. Original is untouched. Write in place instead?",
-                 "权限、扩展属性或 ACL 无法复制到临时文件，原文件保持完好。改为就地写入吗？"),
+               L("Permissions, xattrs, or ACL could not be copied to the temporary file. An interrupted in-place write may leave partial data. Continue?",
+                 "权限、扩展属性或 ACL 无法复制到临时文件，就地写入中断时可能只写入一部分。继续吗？"),
                L("Write In Place", "就地写入"), 1, fo_confirm_inplace, 0);
     return;
   }
@@ -289,7 +289,7 @@ static void fo_save_done_main(void *x) {
   id msg = rc == FO_SAVE_CHANGED ? L("The file changed on disk since you opened it. Not overwritten.", "打开后文件已被改动，为避免覆盖已取消保存。")
          : rc == FO_SAVE_BACKUP_FAIL ? L("Could not create first-save backup copy. Original untouched.", "首次保存前创建备份失败，原文件未改动。")
          : rc == FO_SAVE_READONLY ? L("This file is read only.", "此文件只读。")
-         : L("Write failed. Original file was kept intact.", "写入失败，原文件保持完好。");
+         : L("Write failed. If you chose Write In Place, check the file before retrying.", "写入失败。如果选择了就地写入，请先检查文件内容再重试。");
   fo_say(L("Not Saved", "未保存"), msg);
 }
 static void fo_run_save_bg(void *x) {
