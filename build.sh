@@ -48,4 +48,5 @@ P
 
 build Files.m iDroidFiles
 build Permissions.m iDroidFilePerm
+build Open.m iDroidFileOpen
 build FileProvider.m iDroidFileProv
