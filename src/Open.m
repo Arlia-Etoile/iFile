@@ -67,7 +67,7 @@ Ivar class_getInstanceVariable(Class, const char *);
 -(id)menuWithTitle:(id)t image:(id)i identifier:(id)d options:(unsigned long)o children:(id)c;
 -(id)menuByReplacingChildren:(id)c; -(id)children; -(id)image; -(id)systemImageNamed:(id)n;
 -(id)actionProvider; -(void)setActionProvider:(id)b;
--(id)cellForItemAtIndexPath:(id)p; -(void)deselectItemAtIndexPath:(id)p animated:(BOOL)a;
+-(BOOL)isEditing; -(id)cellForItemAtIndexPath:(id)p; -(void)deselectItemAtIndexPath:(id)p animated:(BOOL)a;
 -(id)initWithActivityItems:(id)a applicationActivities:(id)b;
 -(void)sizeToFit;
 @end
@@ -224,7 +224,8 @@ static void fo_start(void *x) {
   if (d) fo_o_full = (id (*)(id, SEL))method_setImplementation(d, (IMP)fo_h_full);
   fo_o_menu = (id (*)(id, SEL, id, id, fo_pt))method_setImplementation(m, (IMP)fo_h_menu);
 #if FO_ENABLE_TAP
-  Method selm = class_getInstanceMethod(k, sel_registerName("collectionView:didSelectItemAtIndexPath:"));
+  Method selm = class_getInstanceMethod(k, sel_registerName("collectionView:performPrimaryActionForItemAtIndexPath:"));
+  if (!selm) selm = class_getInstanceMethod(k, sel_registerName("collectionView:didSelectItemAtIndexPath:"));
   if (selm) fo_o_did_select = (void (*)(id, SEL, id, id))method_setImplementation(selm, (IMP)fo_h_did_select);
 #endif
   CFNotificationCenterAddObserver(CFNotificationCenterGetLocalCenter(), 0, fo_bg_notify,

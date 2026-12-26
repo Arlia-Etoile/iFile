@@ -54,7 +54,7 @@ int fo_is_preview_native(const uint8_t *h, size_t n, const char *ext) {
   }
   // HTML rendered cleanly by QuickLook on iOS 26
   if (fo_ieq(ext, "html") || fo_ieq(ext, "htm") || fo_ieq(ext, "xhtml")) return 1;
-  if ((!h || !n) && is_preview_media_ext(ext)) return 1;
+  if (is_preview_media_ext(ext)) return 1;
   return 0;
 }
 

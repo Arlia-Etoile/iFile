@@ -227,13 +227,14 @@ static id fo_h_menu(id me, SEL c, id v, id a, fo_pt p) {
   return r;
 }
 
-// Optional tap-to-open for Preview-unsupported files (compile-time switch FO_ENABLE_TAP, default 0 until verified on device).
+// Optional tap-to-open for Preview-unsupported files (compile-time switch FO_ENABLE_TAP, set to 0 for menu only).
 #ifndef FO_ENABLE_TAP
-#define FO_ENABLE_TAP 0
+#define FO_ENABLE_TAP 1
 #endif
 #if FO_ENABLE_TAP
 static void (*fo_o_did_select)(id, SEL, id, id);
 static void fo_h_did_select(id me, SEL c, id cv, id ip) {
+  if (FO.open || [cv isEditing]) { fo_o_did_select(me, c, cv, ip); return; }
   id n = fo_node_of_cell([cv cellForItemAtIndexPath:ip]);
   id u = n ? [n fileURL] : 0;
   const char *f = u ? [[u path] UTF8String] : 0;
@@ -243,11 +244,12 @@ static void fo_h_did_select(id me, SEL c, id cv, id ip) {
       int fd = open(f, FO_O_RDONLY | FO_O_NONBLOCK | FO_O_NOFOLLOW | FO_O_CLOEXEC);
       if (fd >= 0) {
         uint8_t hdr[4096];
-        long nr = pread(fd, hdr, sizeof hdr, 0);
+        struct fo_stat64 cur;
+        long nr = !fstat(fd, &cur) && fo_stat_same(&st, &cur) ? pread(fd, hdr, sizeof hdr, 0) : -1;
         close(fd);
         const char *dot = strrchr(f, '.'), *sl = strrchr(f, '/');
         const char *ext = (dot && (!sl || dot > sl)) ? dot + 1 : "";
-        if (fo_should_intercept_tap(nr > 0 ? hdr : 0, nr > 0 ? (size_t)nr : 0, ext)) {
+        if (nr >= 0 && fo_should_intercept_tap(nr > 0 ? hdr : 0, nr > 0 ? (size_t)nr : 0, ext)) {
           fo_kind k = fo_detect(nr > 0 ? hdr : 0, nr > 0 ? (size_t)nr : 0, ext);
           [cv deselectItemAtIndexPath:ip animated:1];
           fo_present_viewer(f, (int)k);
