@@ -248,6 +248,7 @@ static void fo_set_busy(int b) {
 }
 
 // --- Common save result handler with hard-link / metadata-failure confirmation ---
+static void fo_load_hex_page(uint64_t off);
 struct fo_save_res { fo_save_rc rc; };
 static void fo_run_save_bg(void *x);
 static void fo_confirm_inplace(void *ctx) {
@@ -268,6 +269,7 @@ static void fo_save_done_main(void *x) {
       FO.original_text = [[FO.tv text] copy];
     }
     free(FO.pend_data); FO.pend_data = 0; FO.pend_len = 0;
+    if (FO.pend_is_patch) fo_load_hex_page(FO.pend_off & ~7ULL);
     fo_say(L("Saved", "已保存"), L("File saved safely (original backed up before first edit).", "已安全保存（首次修改前已备份原件）。"));
     return;
   }
@@ -330,7 +332,7 @@ static void fo_text_apply_layout(void) {
 }
 
 static void fo_load_text_chunk(int64_t off, int enc_hint);
-static void fo_load_hex_page(uint64_t off);
+
 
 static void fo_act_find_cb(const char *q, void *ctx) {
   (void)ctx;
