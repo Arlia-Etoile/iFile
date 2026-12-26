@@ -313,6 +313,7 @@ static id fo_make_plist_vc(id node, id title, int is_root) {
     [acts addObject:fo_tool_act(L("Save Plist", "保存属性列表"), @"square.and.arrow.down", (void *)fo_pl_save_act, 0, 0)];
     [[vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Edit", "编辑") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:acts]] autorelease]];
   }
+  if (!FO.pl_ro && !FO.file.ro) fo_add_button(vc, L("Save", "保存"), (void *)fo_pl_save_act, 0, 0);
   return [vc autorelease];
 }
 

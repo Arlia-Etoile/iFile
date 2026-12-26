@@ -40,10 +40,14 @@ typedef struct {
 } fo_sql_cell;
 
 typedef struct {
-  int ncols, nrows, truncated;
+  int ncols, nrows, truncated, editable;
+  int64_t ids[200];
   char **cols;
   fo_sql_cell *cells; // nrows * ncols
 } fo_sql_rows;
+
+// Modify one field in a private working copy. The caller publishes it only after confirmation.
+int fo_sql_change_copy(const char *path, const char *table, const char *column, int64_t rowid, const char *value);
 
 // Opens database strictly read-only with immutable=1 (no -wal/-shm, no recovery, no checkpoint).
 int fo_sql_open(const char *path, fo_sql_db **out, char *err, size_t errcap);

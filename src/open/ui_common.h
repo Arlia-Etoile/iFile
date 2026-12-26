@@ -290,6 +290,15 @@ static void fo_set_busy(int b) {
 // --- Common save result handler with hard-link / metadata-failure confirmation ---
 static void fo_load_hex_page(uint64_t off);
 struct fo_save_res { fo_save_rc rc; };
+static int fo_sql_live(void) {
+  const char *suffix[] = {"-wal", "-shm", "-journal"};
+  char p[1100]; struct fo_stat64 st;
+  for (int i = 0; i < 3; i++) {
+    snprintf(p, sizeof p, "%s%s", FO.file.real_path, suffix[i]);
+    if (!lstat(p, &st)) return 1;
+  }
+  return 0;
+}
 static void fo_run_save_bg(void *x);
 static void fo_confirm_inplace(void *ctx) {
   (void)ctx;
@@ -310,9 +319,15 @@ static void fo_save_done_main(void *x) {
       FO.original_text = [[FO.tv text] copy];
     }
     free(FO.pend_data); FO.pend_data = 0; FO.pend_len = 0;
+    if (FO.pend_is_plist == 2) {
+      fo_sql_close(FO.sql_db); FO.sql_db = 0;
+      fo_sql_free_tables(FO.sql_tables, FO.sql_ntables); FO.sql_tables = 0; FO.sql_ntables = 0;
+      fo_open_sqlite_vc();
+      return;
+    }
     if (!FO.pend_is_patch) [[FO.root_vc navigationItem] setPrompt:L("Saved", "已保存")];
     if (FO.pend_is_patch) fo_load_hex_page(FO.pend_off & ~7ULL);
-    fo_say(L("Saved", "已保存"), L("File saved safely (original backed up before first edit).", "已安全保存（首次修改前已备份原件）。"));
+    fo_say(L("Saved", "已保存"), L("Saved. The previous version was backed up.", "已保存，上一版本已备份。"));
     return;
   }
   if (rc == FO_SAVE_NEED_INPLACE_LINK) {
@@ -341,10 +356,26 @@ static void fo_save_done_main(void *x) {
 static void fo_run_save_bg(void *x) {
   int allow_inplace = (x != 0);
   fo_save_rc rc;
-  if (FO.pend_is_patch) rc = fo_save_patch(&FO.file, FO.pend_off, FO.pend_data, FO.pend_len, allow_inplace);
+  if (FO.sql_db && fo_sql_live()) rc = FO_SAVE_CHANGED;
+  else if (FO.pend_is_patch) rc = fo_save_patch(&FO.file, FO.pend_off, FO.pend_data, FO.pend_len, allow_inplace);
   else rc = fo_save_bytes(&FO.file, FO.pend_data, FO.pend_len, allow_inplace);
   struct fo_save_res *sr = (struct fo_save_res *)calloc(1, sizeof *sr);
   if (sr) { sr->rc = rc; dispatch_async_f(dispatch_get_main_queue(), sr, fo_save_done_main); }
+}
+static void fo_save_authorized(void *ctx) {
+  (void)ctx;
+  FO.file.backed = 0;
+  fo_set_busy(1);
+  dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_run_save_bg);
+}
+static void fo_save_prompt(void *ctx) {
+  (void)ctx;
+  if (!FO.open || !FO.pend_data) return;
+  fo_set_busy(0);
+  id warning = FO.pend_is_patch ?
+    L("Back up the current version and change these bytes? This may invalidate signatures or damage the file.", "备份当前版本并修改这些字节？这可能使签名失效或损坏文件。") :
+    L("Back up the current version and replace the original? If backup fails, nothing will be written.", "备份当前版本并覆盖原件？备份失败时不会写入。");
+  fo_confirm([fo_str(FO.file.orig_path) lastPathComponent], warning, L("Back Up & Save", "备份并保存"), 0, fo_save_authorized, 0);
 }
 static void fo_begin_save(const uint8_t *bytes, size_t len, int is_patch, uint64_t off, int is_plist) {
   if (FO.busy) return;
@@ -356,8 +387,9 @@ static void fo_begin_save(const uint8_t *bytes, size_t len, int is_patch, uint64
   FO.pend_is_patch = is_patch;
   FO.pend_off = off;
   FO.pend_is_plist = is_plist;
+  [FO.tv resignFirstResponder];
   fo_set_busy(1);
-  dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_run_save_bg);
+  dispatch_after_f(dispatch_time(0, 350000000), dispatch_get_main_queue(), 0, fo_save_prompt);
 }
 
 // --- Text / JSON / XML / Log Viewer & Editor ---
@@ -504,12 +536,52 @@ static void fo_act_text_page(struct fo_blk *b, id act) {
 static void fo_act_switch_hex(struct fo_blk *b, id act) {
   (void)b; (void)act;
   if (fo_is_dirty_now()) { fo_say(L("Unsaved Changes", "有未保存的修改"), L("Save before switching to hex.", "切换十六进制前请先保存。")); return; }
+  if (FO.busy) return;
+  if (!FO.tv) {
+    id vc = [[[C(UIViewController) alloc] init] autorelease];
+    id tv = [[[C(UITextView) alloc] init] autorelease];
+    [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
+    [tv setEditable:0]; [vc setView:tv];
+    [vc setTitle:[fo_str(FO.file.orig_path) lastPathComponent]];
+    [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
+    [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
+    FO.root_vc = vc; FO.tv = tv;
+  }
   FO.kind = FO_HEX;
   fo_load_hex_page(0);
 }
 
 static id fo_tool_act(id title, id icon, void *fn, void *ctx, long tag) {
   return [C(UIAction) actionWithTitle:title image:icon ? [C(UIImage) systemImageNamed:icon] : 0 identifier:0 handler:(id)fo_blk_make(fn, ctx, tag)];
+}
+
+static void fo_add_button(id vc, id title, void *fn, void *ctx, long tag) {
+  id nav = [vc navigationItem], list = [C(NSMutableArray) array];
+  id action = [C(UIAction) actionWithTitle:title image:0 identifier:0 handler:(id)fo_blk_make(fn, ctx, tag)];
+  [list addObject:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:action] autorelease]];
+  id other = [nav rightBarButtonItem];
+  if (other) [list addObject:other];
+  [nav setRightBarButtonItems:list];
+}
+static void fo_text_edit(struct fo_blk *b, id act) {
+  (void)b; (void)act;
+  if (FO.busy || !FO.original_text) return;
+  if (FO.pretty_on) {
+    FO.pretty_on = 0;
+    [FO.tv setEditable:1];
+  }
+  [FO.tv becomeFirstResponder];
+}
+static void fo_text_buttons(void) {
+  id nav = [FO.root_vc navigationItem];
+  id tools = [nav rightBarButtonItem];
+  id buttons = [C(NSMutableArray) array];
+  id save = fo_tool_act(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0);
+  id edit = fo_tool_act(L("Edit", "编辑"), @"pencil", (void *)fo_text_edit, 0, 0);
+  [buttons addObject:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:save] autorelease]];
+  [buttons addObject:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:edit] autorelease]];
+  if (tools) [buttons addObject:tools];
+  [nav setRightBarButtonItems:buttons];
 }
 
 struct fo_text_res {
@@ -571,6 +643,7 @@ static void fo_text_done_main(void *x) {
   [a addObject:fo_tool_act(L("Font Size", "字号"), @"textformat.size", (void *)fo_act_font, 0, 0)];
   [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
   [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
+  if (r->editable) fo_text_buttons();
   free(r);
 }
 
@@ -763,6 +836,7 @@ static void fo_hex_done_main(void *x) {
   if (FO.file.ro == FO_RO_NONE && FO.file.st.size > 0)
     [a addObject:fo_tool_act(L("Edit Bytes…", "修改字节…"), @"pencil", (void *)fo_hex_edit, 0, 0)];
   [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
+  if (FO.file.ro == FO_RO_NONE) fo_add_button(FO.root_vc, L("Edit", "编辑"), (void *)fo_hex_edit, 0, 0);
   free(r->dump); free(r);
 }
 static void fo_hex_bg(void *x) {
@@ -834,7 +908,7 @@ static void fo_macho_done_main(void *x) {
   free(FO.macho_ent); FO.macho_ent = r->ent;
   [FO.tv setEditable:0];
   [FO.tv setText:r->ok && r->sum ? fo_str(r->sum) : L("Not a valid Mach-O binary.", "不是有效的 Mach-O 二进制文件。")];
-  [[FO.root_vc navigationItem] setPrompt:L("Mach-O · Read only", "Mach-O · 只读")];
+  [[FO.root_vc navigationItem] setPrompt:FO.file.ro ? fo_ro_label(FO.file.ro) : L("Mach-O · Edit bytes", "Mach-O · 字节编辑")];
   id a = [C(NSMutableArray) array];
   if (r->ok) {
     [a addObject:fo_tool_act(L("Entitlements", "权限声明"), @"checkmark.shield", (void *)fo_macho_show_ent, 0, 0)];
@@ -842,6 +916,7 @@ static void fo_macho_done_main(void *x) {
   }
   [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
   [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
+  if (FO.file.ro == FO_RO_NONE) fo_add_button(FO.root_vc, L("Edit", "编辑"), (void *)fo_act_switch_hex, 0, 0);
   free(r->sum); free(r);
 }
 static void fo_load_macho_bg(void *x) {
@@ -920,7 +995,8 @@ static void fo_font_done_main(void *x) {
   if (gf_rel) gf_rel(gf);
   [sc setContentSize:(fo_size){ w + 32.0, y + 32.0 }];
   [FO.root_vc setView:sc];
-  [[FO.root_vc navigationItem] setPrompt:L("Font Preview · Read only", "字体预览 · 只读")];
+  [[FO.root_vc navigationItem] setPrompt:FO.file.ro ? fo_ro_label(FO.file.ro) : L("Font Preview", "字体预览")];
+  if (!FO.file.ro) fo_add_button(FO.root_vc, L("Edit", "编辑"), (void *)fo_act_switch_hex, 0, 0);
   [r->nsdata release]; free(r);
 }
 static void fo_load_font_bg(void *x) {

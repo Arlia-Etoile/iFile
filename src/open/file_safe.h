@@ -192,7 +192,8 @@ static fo_inspect_rc fo_file_open(const char *path, fo_file *out) {
   snprintf(out->real_path, sizeof out->real_path, "%s", rp);
 
   if (fo_is_protected_path(rp)) out->ro = FO_RO_PROTECTED;
-  else if (fst.uid != geteuid() || fst.flags || access(rp, 2)) out->ro = FO_RO_PERM;
+  // UF_TRACKED records document identity, not write protection.
+  else if (fst.uid != geteuid() || (fst.flags & ~0x40) || access(rp, 2)) out->ro = FO_RO_PERM;
   else if (fst.size > 32 * (long long)FO_MB) out->ro = FO_RO_BIG;
   else out->ro = FO_RO_NONE;
   return FO_INSPECT_OK;

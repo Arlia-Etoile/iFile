@@ -47,7 +47,7 @@ Ivar class_getInstanceVariable(Class, const char *);
 -(id)initWithRootViewController:(id)v; -(void)setViewControllers:(id)a animated:(BOOL)an;
 -(void)pushViewController:(id)v animated:(BOOL)a; -(void)setModalInPresentation:(BOOL)b;
 -(id)navigationItem; -(void)setTitle:(id)t; -(void)setPrompt:(id)t;
--(void)setLeftBarButtonItem:(id)b; -(void)setRightBarButtonItem:(id)b;
+-(void)setLeftBarButtonItem:(id)b; -(BOOL)becomeFirstResponder; -(BOOL)resignFirstResponder; -(void)setRightBarButtonItems:(id)items; -(id)rightBarButtonItem; -(void)setRightBarButtonItem:(id)b;
 -(id)initWithPrimaryAction:(id)a; -(id)initWithTitle:(id)t menu:(id)m;
 -(id)view; -(void)setView:(id)v; -(void)addSubview:(id)v; -(void)removeFromSuperview; -(void)setAutoresizingMask:(unsigned long)m;
 -(id)systemBackgroundColor; -(id)labelColor; -(id)secondaryLabelColor; -(void)setBackgroundColor:(id)c; -(void)setTextColor:(id)c;

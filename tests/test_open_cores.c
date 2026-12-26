@@ -223,7 +223,7 @@ static void test_sqlite(void) {
 
   fo_sql_rows rows;
   assert(fo_sql_read_page(db, "items", 0, 50, &rows, err, sizeof err));
-  assert(rows.nrows == 2 && rows.ncols == 3);
+  assert(rows.nrows == 2 && rows.ncols == 3 && rows.editable && rows.ids[1] == 2);
   assert(!strcmp(rows.cells[1].text, "alpha"));
   assert(rows.cells[2].type == FO_SQL_BLOB && rows.cells[2].is_plist == 1);
   assert(rows.cells[5].type == FO_SQL_NULL);
@@ -240,6 +240,12 @@ static void test_sqlite(void) {
   assert(access(walp, F_OK) != 0);
   assert(access(shmp, F_OK) != 0);
   chmod(dbp, 0644);
+  assert(fo_sql_change_copy(dbp, "items", "name", 2, "text ' ? @"));
+  assert(!fo_sql_change_copy(dbp, "items", "name", 3, "missing"));
+  assert(fo_sql_open(dbp, &db, err, sizeof err));
+  assert(fo_sql_read_page(db, "items", 0, 50, &rows, err, sizeof err));
+  assert(!strcmp(rows.cells[1].text, "alpha") && !strcmp(rows.cells[4].text, "text ' ? @"));
+  fo_sql_free_rows(&rows); fo_sql_close(db);
   unlink(dbp); rmdir(dir);
   printf("test_sqlite OK\n");
 }

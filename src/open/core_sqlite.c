@@ -149,6 +149,8 @@ typedef struct sqlite3_stmt sqlite3_stmt;
 
 static struct {
   int tried, ok;
+  int (*bind_text)(sqlite3_stmt *, int, const char *, int, void (*)(void *));
+  int (*changes)(sqlite3 *);
   int (*open_v2)(const char *, sqlite3 **, int, const char *);
   int (*close_v2)(sqlite3 *);
   int (*exec)(sqlite3 *, const char *, int (*)(void *, int, char **, char **), void *, char **);
@@ -177,6 +179,8 @@ static int sq_load(void) {
   if (!h) h = dlopen("libsqlite3.so", 1);
 #endif
   if (!h) return 0;
+  SQ.bind_text = dlsym(h, "sqlite3_bind_text");
+  SQ.changes = dlsym(h, "sqlite3_changes");
   SQ.open_v2 = (int (*)(const char *, sqlite3 **, int, const char *))dlsym(h, "sqlite3_open_v2");
   SQ.close_v2 = (int (*)(sqlite3 *))dlsym(h, "sqlite3_close_v2");
   SQ.exec = (int (*)(sqlite3 *, const char *, int (*)(void *, int, char **, char **), void *, char **))dlsym(h, "sqlite3_exec");
@@ -284,7 +288,7 @@ void fo_sql_free_tables(fo_sql_table *t, size_t count) {
   free(t);
 }
 
-static int run_stmt(fo_sql_db *db, const char *sql, int max_rows, fo_sql_rows *out, char *err, size_t errcap) {
+static int run_stmt(int rowids, fo_sql_db *db, const char *sql, int max_rows, fo_sql_rows *out, char *err, size_t errcap) {
   memset(out, 0, sizeof *out);
   if (max_rows <= 0 || max_rows > 200) max_rows = 100;
   sqlite3_stmt *st = 0;
@@ -299,7 +303,14 @@ static int run_stmt(fo_sql_db *db, const char *sql, int max_rows, fo_sql_rows *o
     if (err && errcap) snprintf(err, errcap, "Query is not read-only");
     return 0;
   }
-  int nc = SQ.column_count(st);
+  int nc = SQ.column_count(st) - rowids;
+  out->editable = rowids && nc > 0 && nc <= 128;
+  if (out->editable) {
+    for (int i = 0; i < nc; ++i) {
+      const char *name = SQ.column_name(st, i);
+      if (!name || strlen(name) >= 255 || fo_ieq(name, "_rowid_")) out->editable = 0;
+    }
+  }
   if (nc < 0) nc = 0;
   if (nc > 128) nc = 128;
   out->ncols = nc;
@@ -311,6 +322,10 @@ static int run_stmt(fo_sql_db *db, const char *sql, int max_rows, fo_sql_rows *o
   fo_sql_cell *cells = nc > 0 ? (fo_sql_cell *)calloc((size_t)rcap * (size_t)nc, sizeof *cells) : 0;
   int rc;
   while ((rc = SQ.step(st)) == 100) {
+    if (out->editable) {
+      if (SQ.column_type(st, nc) != 1) out->editable = 0;
+      else if (nr < 200) out->ids[nr] = SQ.column_int64(st, nc);
+    }
     if (nr >= max_rows) { out->truncated = 1; break; }
     if (nc > 0 && nr >= rcap) {
       int nrc = rcap * 2;
@@ -346,7 +361,9 @@ static int run_stmt(fo_sql_db *db, const char *sql, int max_rows, fo_sql_rows *o
           c->blob = (uint8_t *)malloc(keep);
           if (c->blob) { memcpy(c->blob, bp, keep); c->blob_len = keep; }
           if (keep >= 8 && !memcmp(bp, "bplist00", 8)) c->is_plist = 1;
-          else if (keep >= 6 && !memcmp(bp, "<?xml", 5) && strstr((const char *)bp, "<plist")) c->is_plist = 1;
+          else if (keep >= 6 && !memcmp(bp, "<?xml", 5)) {
+            for (size_t j = 5; j + 6 <= keep; ++j) if (!memcmp(bp + j, "<plist", 6)) { c->is_plist = 1; break; }
+          }
         }
         char b[64];
         snprintf(b, sizeof b, c->is_plist ? "<plist BLOB, %d B>" : "<BLOB, %d B>", bl);
@@ -368,8 +385,10 @@ int fo_sql_read_page(fo_sql_db *db, const char *table, int64_t offset, int limit
   if (limit <= 0 || limit > 200) limit = 100;
   char qname[1024], sql[1200];
   if (!fo_sqlite_quote_ident(table, qname, sizeof qname)) return 0;
+  snprintf(sql, sizeof sql, "SELECT *, _rowid_ FROM %s ORDER BY _rowid_ LIMIT %d OFFSET %lld;", qname, limit + 1, (long long)offset);
+  if (run_stmt(1, db, sql, limit, out, 0, 0)) return 1;
   snprintf(sql, sizeof sql, "SELECT * FROM %s LIMIT %d OFFSET %lld;", qname, limit + 1, (long long)offset);
-  if (!run_stmt(db, sql, limit, out, err, errcap)) return 0;
+  if (!run_stmt(0, db, sql, limit, out, err, errcap)) return 0;
   return 1;
 }
 
@@ -379,7 +398,7 @@ int fo_sql_exec_ro(fo_sql_db *db, const char *sql, int max_rows, fo_sql_rows *ou
     if (err && errcap) snprintf(err, errcap, "Only single read-only SELECT / EXPLAIN / safe PRAGMA queries are allowed");
     return 0;
   }
-  return run_stmt(db, sql, max_rows, out, err, errcap);
+  return run_stmt(0, db, sql, max_rows, out, err, errcap);
 }
 
 void fo_sql_free_rows(fo_sql_rows *r) {
@@ -397,4 +416,24 @@ void fo_sql_free_rows(fo_sql_rows *r) {
     free(r->cells);
   }
   memset(r, 0, sizeof *r);
+}
+
+int fo_sql_change_copy(const char *path, const char *table, const char *column, int64_t rowid, const char *value) {
+  char t[1024], col[1024], sql[2304];
+  if (!sq_load() || !SQ.exec || !SQ.changes || !SQ.bind_text || !path || !value ||
+      !fo_sqlite_quote_ident(table, t, sizeof t) || !fo_sqlite_quote_ident(column, col, sizeof col)) return 0;
+  sqlite3 *db = 0;
+  sqlite3_stmt *st = 0;
+  int ok = 0;
+  if (SQ.open_v2(path, &db, 2, 0)) goto done;
+  if (SQ.exec(db, "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=MEMORY; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", 0, 0, 0)) goto done;
+  snprintf(sql, sizeof sql, "UPDATE %s SET %s=?1 WHERE _rowid_=%lld", t, col, (long long)rowid);
+  if (SQ.prepare_v2(db, sql, -1, &st, 0) || !st || SQ.bind_text(st, 1, value, -1, 0) ||
+      SQ.step(st) != 101 || SQ.changes(db) != 1) goto done;
+  SQ.finalize(st); st = 0;
+  ok = !SQ.exec(db, "COMMIT", 0, 0, 0);
+done:
+  if (st) SQ.finalize(st);
+  if (db) SQ.close_v2(db);
+  return ok;
 }

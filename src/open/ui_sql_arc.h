@@ -9,6 +9,73 @@ static char fo_sql_tname_k, fo_sql_schema_k, fo_sql_off_k, fo_sql_rows_k, fo_sql
 
 static void fo_sql_push_rows(id title, const char *table, const char *schema, int64_t off, const char *custom_sql);
 
+struct fo_sql_edit {
+  char table[256], column[256], value[8193];
+  int64_t rowid;
+  uint8_t *data;
+  size_t len;
+};
+static void fo_sql_copy_done(void *x) {
+  struct fo_sql_edit *e = x;
+  fo_set_busy(0);
+  if (e->data) fo_begin_save(e->data, e->len, 0, 0, 2);
+  else fo_say(L("Cannot Edit", "无法编辑"), L("Use a closed database without a journal. Check the column constraints and available space.", "请使用已关闭且没有活动日志的数据库，并检查列约束和剩余空间。"));
+  free(e->data); free(e);
+}
+static void fo_sql_copy_bg(void *x) {
+  struct fo_sql_edit *e = x;
+  char path[1100];
+  const char *tmp = getenv("TMPDIR");
+  int fd = -1;
+  struct fo_stat64 st;
+  size_t n = (size_t)FO.file.st.size;
+  if (!tmp || strlen(tmp) > 950 || !n || n > 16 * FO_MB || fo_sql_live()) goto done;
+  snprintf(path, sizeof path, "%s/fo-db-XXXXXX", tmp);
+  fd = mkstemp(path);
+  if (fd < 0) goto done;
+  uint8_t buf[32768];
+  for (size_t i = 0; i < n;) {
+    size_t chunk = n - i > sizeof buf ? sizeof buf : n - i;
+    if (pread(FO.file.fd, buf, chunk, i) != (long)chunk || !fo_write_all(fd, buf, chunk)) goto done;
+    i += chunk;
+  }
+  if (!fo_sql_change_copy(path, e->table, e->column, e->rowid, e->value) ||
+      fstat(fd, &st) || st.size < 100 || st.size > 16 * (long long)FO_MB) goto done;
+  e->len = (size_t)st.size;
+  e->data = malloc(e->len);
+  if (e->data && pread(fd, e->data, e->len, 0) != (long)e->len) { free(e->data); e->data = 0; }
+done:
+  if (fd >= 0) { close(fd); unlink(path); }
+  dispatch_async_f(dispatch_get_main_queue(), e, fo_sql_copy_done);
+}
+static struct fo_sql_edit fo_cell_pending;
+static void fo_sql_value(const char *v, void *ctx) {
+  (void)ctx;
+  if (FO.busy || !v || strlen(v) >= sizeof fo_cell_pending.value) return;
+  struct fo_sql_edit *e = malloc(sizeof *e);
+  if (!e) return;
+  *e = fo_cell_pending;
+  snprintf(e->value, sizeof e->value, "%s", v);
+  fo_set_busy(1);
+  dispatch_async_f(dispatch_get_global_queue(0, 0), e, fo_sql_copy_bg);
+}
+static void fo_sql_edit_act(struct fo_blk *b, id act) {
+  (void)act;
+  if (FO.busy) return;
+  id vc = (id)b->ctx;
+  fo_sql_rows *rows = (fo_sql_rows *)[objc_getAssociatedObject(vc, &fo_sql_rows_k) longLongValue];
+  long row = [objc_getAssociatedObject(vc, &fo_sql_rowidx_k) integerValue];
+  long col = b->tag;
+  const char *table = [objc_getAssociatedObject(vc, &fo_sql_tname_k) UTF8String];
+  if (!table || !rows || !rows->editable || strlen(table) >= 255) return;
+  fo_sql_cell *cell = &rows->cells[row * rows->ncols + col];
+  snprintf(fo_cell_pending.table, sizeof fo_cell_pending.table, "%s", table);
+  snprintf(fo_cell_pending.column, sizeof fo_cell_pending.column, "%s", rows->cols[col]);
+  fo_cell_pending.rowid = rows->ids[row];
+  fo_prompt(fo_str(rows->cols[col]), L("New value for this cell", "输入此单元格的新值"),
+            cell->type == FO_SQL_NULL ? @"" : fo_str(cell->text), fo_sql_value, 0);
+}
+
 static void fo_sql_cell_tap(id me, SEL c, id t, id ip) {
   (void)c;
   [t deselectRowAtIndexPath:ip animated:1];
@@ -54,6 +121,9 @@ static void fo_sql_cell_tap(id me, SEL c, id t, id ip) {
   [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:14.0 weight:0]];
   [tv setText:fo_str(cell->text ? cell->text : "")];
   [vc setView:tv]; [vc setTitle:title];
+  if (!rows->editable) [[vc navigationItem] setPrompt:L("No unique row identifier", "无唯一行标识")];
+  if (!FO.file.ro && rows->editable && cell->type != FO_SQL_BLOB && cell->text && strlen(cell->text) < 8191)
+    fo_add_button(vc, L("Edit", "编辑"), (void *)fo_sql_edit_act, me, col);
   [FO.nav pushViewController:vc animated:1];
 }
 static long fo_sql_det_rows(id me, SEL c, id t, long s) {
@@ -129,6 +199,7 @@ static void fo_sql_r_tap(id me, SEL c, id t, id ip) {
     }
   }
   id dvc = [[[(id)fo_sql_det_cls alloc] initWithStyle:2] autorelease];
+  objc_setAssociatedObject(dvc, &fo_sql_tname_k, objc_getAssociatedObject(me, &fo_sql_tname_k), 0x301);
   objc_setAssociatedObject(dvc, &fo_sql_rows_k, objc_getAssociatedObject(me, &fo_sql_rows_k), 0x301);
   objc_setAssociatedObject(dvc, &fo_sql_rowidx_k, [C(NSNumber) numberWithInteger:[ip row]], 0x301);
   char tt[32]; snprintf(tt, sizeof tt, "Row #%lld", (long long)([objc_getAssociatedObject(me, &fo_sql_off_k) longLongValue] + [ip row] + 1));
@@ -251,11 +322,12 @@ static void fo_sql_open_done(void *x) {
   id vc = [[[(id)fo_sql_tbl_cls alloc] initWithStyle:2] autorelease];
   [vc setTitle:[fo_str(FO.file.orig_path) lastPathComponent]];
   [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
-  [[vc navigationItem] setPrompt:L("SQLite · Read only (immutable=1, no WAL/SHM)", "SQLite · 只读（immutable=1，不写 WAL/SHM）")];
+  [[vc navigationItem] setPrompt:FO.file.ro ? fo_ro_label(FO.file.ro) : L("SQLite · Tap a cell to edit", "SQLite · 轻点单元格编辑")];
   id qa = [C(UIAction) actionWithTitle:@"SQL" image:[C(UIImage) systemImageNamed:@"terminal"] identifier:0 handler:(id)fo_blk_make((void *)fo_sql_query_act, 0, 0)];
   [[vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:qa] autorelease]];
   [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
   FO.root_vc = vc; FO.tv = 0;
+  if (!FO.file.ro) fo_add_button(vc, L("Edit Bytes", "字节编辑"), (void *)fo_act_switch_hex, 0, 0);
   free(r);
 }
 static void fo_sql_open_bg(void *x) {
@@ -359,7 +431,7 @@ static int fo_arc_sec_kind(long s) {
 static id fo_arc_head(id me, SEL c, id t, long s) {
   (void)me; (void)c; (void)t;
   int k = fo_arc_sec_kind(s);
-  if (k == 0) return L("Package Info (Read Only · No Install)", "安装包信息（只读 · 不执行安装）");
+  if (k == 0) return L("Package Info · No Install", "安装包信息（只读 · 不执行安装）");
   if (k == 1) return L("Maintainer Scripts (View Only)", "维护脚本（仅查看，不运行）");
   char b[64]; snprintf(b, sizeof b, fo_zh ? "文件清单 (%zu 项)" : "Files (%zu items)", FO.arc_list.count);
   return fo_str(b);
@@ -526,6 +598,7 @@ static void fo_arc_open_done(void *x) {
   [[vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:acts]] autorelease]];
   [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
   FO.root_vc = vc; FO.tv = 0;
+  if (!FO.file.ro) fo_add_button(vc, L("Edit Bytes", "字节编辑"), (void *)fo_act_switch_hex, 0, 0);
   free(r);
 }
 static void fo_arc_open_bg(void *x) {
