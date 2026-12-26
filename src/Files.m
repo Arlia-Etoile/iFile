@@ -111,14 +111,15 @@ static id (*o_up)(id, SEL), (*o_fup)(id, SEL); static int top(id me) { const cha
 static id h_up(id me, SEL c) { return top(me) ? 0 : o_up(me, c); }
 static id h_fup(id me, SEL c) { return top(me) ? 0 : o_fup(me, c); }
 // shareddocuments://PATH of a folder outside "On My iPhone": the app itself gets no further than its first page.
-void *dlsym(void *, const char *); static char want[1024], ways[1024]; static int tries; static unsigned long ticket;
+void *dlsym(void *, const char *); static char want[1024], ways[1024], trashPath[1100]; static id trashTitle; static int tlk, tries; static unsigned long ticket;
+static void ensureDom(void) { if (!dom && ways[0]) { id r = S(id, id)((id)objc_getClass("FINode"), s("fiNodeFromURL:"), url(ways)), d = r ? S(id)(r, s("fiDomain")) : 0; if (d) keep(r, d); } }
 static id seek(id vc, Class k, int deep) { if (!vc || deep > 24) return 0; if (S(BOOL, Class)(vc, s("isKindOfClass:"), k)) return S(id)(S(id)(vc, s("viewIfLoaded")), s("window")) ? vc : 0;
   id l = S(id)(vc, s("childViewControllers")); for (unsigned long i = S(unsigned long)(l, s("count")); i-- > 0;) { id r = seek(S(id, unsigned long)(l, s("objectAtIndex:"), i), k, deep + 1); if (r) return r; } return 0; }
 #define NOTE(...) if (LOGF) { FILE *f_ = fopen(LOGF, "a"); if (f_) { fprintf(f_, "%.3f ", now()); fprintf(f_, __VA_ARGS__); fclose(f_); } }
 static void nothing(void *b) { NOTE("revealed\n") }
 static void reveal(void *x) { if (x != (void *)ticket || !want[0]) return; id w = S(id)(S(id)((id)objc_getClass("UIApplication"), s("sharedApplication")), s("windows")), vc = 0;
   for (unsigned long i = S(unsigned long)(w, s("count")); i-- > 0 && !vc;) vc = seek(S(id)(S(id, unsigned long)(w, s("objectAtIndex:"), i), s("rootViewController")), objc_getClass("DOCFullDocumentManagerViewController"), 0);
-  if (!dom) { id r = S(id, id)((id)objc_getClass("FINode"), s("fiNodeFromURL:"), url(ways)), d = r ? S(id)(r, s("fiDomain")) : 0; if (d) keep(r, d); }
+  ensureDom();
   NOTE("reveal %s: try %d, browser %d, domain %d\n", want, tries, vc != 0, dom != 0)
   if (!vc || !dom) { if (++tries < 40) dispatch_after_f(dispatch_time(0, 200000000), dispatch_get_main_queue(), x, reveal); return; }
   id n = S(id, id)((id)objc_getClass("FINode"), s("fiNodeFromURL:"), url(want)); if (x != (void *)ticket) return; want[0] = 0; if (!n) return;
@@ -154,10 +155,45 @@ static id h_trashNode(id me, SEL c, id node) { id r = o_trashNode(me, c, node); 
   id d = S(id)(root, s("fiDomain")); if (d && S(BOOL, SEL)(d, s("respondsToSelector:"), s("supportsSyncingTrash")) && !S(BOOL)(d, s("supportsSyncingTrash"))) return 0;
   id tr = o_trashNode(me, c, root); return trashUsable(tr) ? tr : 0; }
 static id h_relPath(id me, SEL c, id parent) { if (parent && foreign(parent)) { const char *p = whereIs(parent); if (p && p[0] == '/' && p[1]) return S(id, const char *)((id)objc_getClass("NSString"), s("stringWithUTF8String:"), p); } return o_relPath(me, c, parent); }
-static id h_origParent(id me, SEL c, id rel, id node) { const char *p = rel ? S(const char *)(rel, s("UTF8String")) : 0; if (p && p[0] == '/' && p[1]) { struct st64 st; if (stat(p, &st) || (st.mode & 0170000) != 0040000) return 0; return S(id, id)((id)objc_getClass("FINode"), s("fiNodeFromURL:"), url(p)); } return o_origParent(me, c, rel, node); }
+static id h_origParent(id me, SEL c, id rel, id node) { const char *p = rel ? S(const char *)(rel, s("UTF8String")) : 0; if (p && p[0] == '/' && p[1]) { struct st64 st; if (stat(p, &st) || (st.mode & 0170000) != 0040000) return 0; ensureDom(); return S(id, id)((id)objc_getClass("FINode"), s("fiNodeFromURL:"), url(p)); } return o_origParent(me, c, rel, node); }
+// Recently Deleted normally relies on CoreSpotlight, which is disabled on iDroid: fall back to local .Trash when iCloud Trash is empty.
+static id (*o_prov)(id, SEL, id, id, BOOL, BOOL);
+static int trashDirOk(void) { struct st64 st; return trashPath[0] && !lstat(trashPath, &st) && (st.mode & 0170000) == 0040000; }
+static int cloudTrashHasItems(void) { void *d = opendir("/private/var/mobile/Library/Mobile Documents/com~apple~CloudDocs/.Trash"); if (!d) return 0; struct dirent_ *e; int any = 0;
+  while ((e = readdir(d))) { const char *m = e->name; if (m[0] == '.' && (!m[1] || (m[1] == '.' && !m[2]))) continue; any = 1; break; } closedir(d); return any; }
+static id trashLocTitle(id loc) { id t = loc && S(BOOL, SEL)(loc, s("respondsToSelector:"), s("title")) ? S(id)(loc, s("title")) : 0;
+  while (__sync_lock_test_and_set(&tlk, 1)) usleep(100);
+  if (t && S(unsigned long)(t, s("length")) && !trashTitle) trashTitle = S(id)(t, s("copy"));
+  id r = trashTitle ? S(id)(S(id)(trashTitle, s("retain")), s("autorelease")) : 0;
+  __sync_lock_release(&tlk); if (r) return r;
+  id langs = S(id)((id)objc_getClass("NSLocale"), s("preferredLanguages")), first = langs ? S(id)(langs, s("firstObject")) : 0;
+  const char *u = first ? S(const char *)(first, s("UTF8String")) : 0;
+  return S(id, const char *)((id)objc_getClass("NSString"), s("stringWithUTF8String:"), (u && !strncmp(u, "zh", 2)) ? "最近删除" : "Recently Deleted"); }
+static int isTrashDir(id me) { if (!trashPath[0]) return 0; const char *p = whereIs(me), *q = trashPath; if (!p) return 0;
+  if (!strncmp(p, "/private/", 9)) p += 8; if (!strncmp(q, "/private/", 9)) q += 8; return !strcmp(p, q); }
+static int isTrashLoc(id loc) { if (!loc) return 0;
+  if (S(BOOL, SEL)(loc, s("respondsToSelector:"), s("isTrash")) && S(BOOL)(loc, s("isTrash"))) return 1;
+  if (S(BOOL, SEL)(loc, s("respondsToSelector:"), s("sourceIdentifier"))) { id sid = S(id)(loc, s("sourceIdentifier"));
+    const char *u = sid ? S(const char *)(sid, s("UTF8String")) : 0; if (u && !strcmp(u, "com.apple.DocumentManager.TrashedItems")) return 1; }
+  return 0; }
+static id localSrcFor(id vc) {
+  id so = vc && S(BOOL, SEL)(vc, s("respondsToSelector:"), s("sourceObserver")) ? S(id)(vc, s("sourceObserver")) : 0; if (!so) return 0;
+  if (S(BOOL, SEL)(so, s("respondsToSelector:"), s("sourceForIdentifier:"))) { id x = S(id, id)(so, s("sourceForIdentifier:"), name); if (x) return x; }
+  id list = S(BOOL, SEL)(so, s("respondsToSelector:"), s("sources")) ? S(id)(so, s("sources")) : 0;
+  for (unsigned long i = list ? S(unsigned long)(list, s("count")) : 0; i-- > 0;) { id x = S(id, unsigned long)(list, s("objectAtIndex:"), i);
+    id iden = x && S(BOOL, SEL)(x, s("respondsToSelector:"), s("identifier")) ? S(id)(x, s("identifier")) : 0;
+    if (iden && S(BOOL, id)(iden, s("isEqualToString:"), name)) return x; }
+  return 0; }
+static id h_prov(id me, SEL c, id loc, id from, BOOL user, BOOL browsingTrash) {
+  if (isTrashLoc(loc) && trashDirOk() && !cloudTrashHasItems()) { id ls = localSrcFor(me);
+    if (ls) { ensureDom(); id tn = S(id, id)((id)objc_getClass("FINode"), s("fiNodeFromURL:"), url(trashPath));
+      id nl = tn ? S(id)(S(id, id, id)(S(id)((id)objc_getClass("DOCConcreteLocation"), s("alloc")), s("initWithSourceIdentifier:node:"), name, tn), s("autorelease")) : 0;
+      if (nl) { id t = trashLocTitle(loc); if (t && S(BOOL, SEL)(nl, s("respondsToSelector:"), s("setTitle:"))) S(void, id)(nl, s("setTitle:"), t);
+        return o_prov(me, c, nl, ls, user, 0); } } }
+  return o_prov(me, c, loc, from, user, browsingTrash); }
 static void way(const char *to, const char *as) { char b[1100], t[1024]; snprintf(b, sizeof b, "%s/%s", ways, as); if (readlink(b, t, sizeof t) < 0) symlink(to, b); }
 static void enter(void) { id u = S(id, id)(S(id)((id)objc_getClass("NSFileManager"), s("defaultManager")), s("containerURLForSecurityApplicationGroupIdentifier:"), S(id, const char *)((id)objc_getClass("NSString"), s("stringWithUTF8String:"), "group.com.apple.FileProvider.LocalStorage"));
-  const char *p = u ? S(const char *)(S(id)(u, s("path")), s("UTF8String")) : 0; if (LOGF) { FILE *f = fopen(LOGF, "a"); if (f) { fprintf(f, "group %s\n", p ? p : "-"); fclose(f); } } if (!p || strlen(p) > 900) return; const char *q = strncmp(p, "/var/", 5) ? "" : "/private"; snprintf(ways, sizeof ways, "%s%s/File Provider Storage", q, p); wayl = strlen(ways);
+  const char *p = u ? S(const char *)(S(id)(u, s("path")), s("UTF8String")) : 0; if (LOGF) { FILE *f = fopen(LOGF, "a"); if (f) { fprintf(f, "group %s\n", p ? p : "-"); fclose(f); } } if (!p || strlen(p) > 900) return; const char *q = strncmp(p, "/var/", 5) ? "" : "/private"; snprintf(ways, sizeof ways, "%s%s/File Provider Storage", q, p); wayl = strlen(ways); snprintf(trashPath, sizeof trashPath, "%s/.Trash", ways);
   way("/", "iPhone"); if (!access(ANDROID, 0)) way(ANDROID, "Android"); else { char b[1100], t[1024]; snprintf(b, sizeof b, "%s/Android", ways); if (readlink(b, t, sizeof t) > 0) unlink(b); } }
 void *calloc(size_t, size_t); typedef struct { double x, y; } Two;
 // The folders the system keeps apps in are named by UUIDs: show the app's name, and its icon on the folder. They themselves are not to be renamed or moved, or the app loses them.
@@ -194,7 +230,7 @@ static id owner(id me) {
   return titleOf(v) ? v : 0;
 }
 static void *owner_(id me) { return owner(me); }
-static id (*o_title)(id, SEL); static id h_title(id me, SEL c) { id o = owner(me); return o ? titleOf(o) : o_title(me, c); }
+static id (*o_title)(id, SEL); static id h_title(id me, SEL c) { if (isTrashDir(me)) return trashLocTitle(0); id o = owner(me); return o ? titleOf(o) : o_title(me, c); }
 // An icon that draws itself: the folder as it is, for the size and the look asked for, and the app's icon on its front.
 static id (*o_file)(id, SEL); static id h_file(id me, SEL c) { id o = owner(me); return o ? titleOf(o) : o_file(me, c); }
 static void *shot(id icon, id d) { id i = icon ? S(id, id)(icon, s("prepareImageForDescriptor:"), d) : 0; return i ? S(void *)(i, s("CGImage")) : 0; }
@@ -223,7 +259,7 @@ static void start(void *x) { static int turn; if (!objc_getClass("FIDSNode") || 
   o_id = hook("FINode", "providerDomainID", h_id); o_dom = hook("FINode", "cachedDomain", h_dom); o_doma = hook("FINode", "cachedDomain:", h_doma);
   for (int i = 0; i < 1; ++i) { zq[i] = dispatch_queue_create("idroid.sizes", 0); dispatch_set_target_queue(zq[i], dispatch_get_global_queue(17, 0)); } recall(); o_size = hook("FINode", "fileSize", h_size);
   o_count = hook("FINode", "childItemCount", h_count); o_loc = hook("NSBundle", "localizedStringForKey:value:table:", h_loc); if (class_getInstanceMethod(objc_getClass("NSBundle"), s("localizedStringForKey:value:table:localizations:"))) o_loc4 = hook("NSBundle", "localizedStringForKey:value:table:localizations:", h_loc4);
-  o_perm = hook("FIDSNode", "nodePermissions:", h_perm); o_perme = hook("FIDSNode", "nodePermissions:error:", h_perme); o_trashNode = hook("FIMoveToTrashOperation", "trashNodeForNode:", h_trashNode); o_relPath = hookClass("FIPutBackOperation", "relativePathTo:", h_relPath); o_origParent = hookClass("FIPutBackOperation", "originalParentFrom:to:", h_origParent); o_title = hook("FINode", "displayName", h_title); o_file = hook("FINode", "filename", h_file); o_face = hook("FINode", "folderIcon", h_face); o_small = hook("FINode", "simplifiedFolderIcon", h_small); enter(); o_up = hook("FIDSNode", "parent", h_up); o_fup = hook("FIDSNode", "fileParent", h_fup); o_it = hook("FIDSNode", "iteratorWithOptions:", h_it);
+  o_perm = hook("FIDSNode", "nodePermissions:", h_perm); o_perme = hook("FIDSNode", "nodePermissions:error:", h_perme); o_trashNode = hook("FIMoveToTrashOperation", "trashNodeForNode:", h_trashNode); o_relPath = hookClass("FIPutBackOperation", "relativePathTo:", h_relPath); o_origParent = hookClass("FIPutBackOperation", "originalParentFrom:to:", h_origParent); o_prov = hook("DOCFullDocumentManagerViewController", "provideContainerControllerAt:from:isUserInteraction:isBrowsingTrash:", h_prov); o_title = hook("FINode", "displayName", h_title); o_file = hook("FINode", "filename", h_file); o_face = hook("FINode", "folderIcon", h_face); o_small = hook("FINode", "simplifiedFolderIcon", h_small); enter(); o_up = hook("FIDSNode", "parent", h_up); o_fup = hook("FIDSNode", "fileParent", h_fup); o_it = hook("FIDSNode", "iteratorWithOptions:", h_it);
 }
 // Not at once: when the loader brings this in, the app's own frameworks are not set up yet.
 __attribute__((constructor)) static void init(void) {
