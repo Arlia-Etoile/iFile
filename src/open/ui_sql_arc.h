@@ -285,11 +285,22 @@ static void fo_arc_share_act(struct fo_blk *b, id act) {
 
 struct fo_ext_req { char dest[1024]; int overwrite_all; };
 struct fo_ext_res { fo_arc_status st; size_t ok, skip; };
-static int fo_arc_prog_cb(size_t done, size_t total, void *ctx) { (void)done; (void)total; (void)ctx; return FO.arc_cancel != 0; }
+static void fo_arc_progress_main(void *x) {
+  char msg[64];
+  snprintf(msg, sizeof msg, fo_zh ? "正在解压 %lu%%" : "Extracting %lu%%", (unsigned long)x);
+  [[FO.root_vc navigationItem] setPrompt:fo_str(msg)];
+}
+static int fo_arc_prog_cb(size_t done, size_t total, void *ctx) {
+  (void)ctx;
+  if (!done || done * 100 / total != (done - 1) * 100 / total)
+    dispatch_async_f(dispatch_get_main_queue(), (void *)(done * 100 / total), fo_arc_progress_main);
+  return __atomic_load_n(&FO.arc_cancel, __ATOMIC_RELAXED);
+}
 static int fo_arc_ow_cb(const char *rel, void *ctx) { (void)rel; struct fo_ext_req *rq = (struct fo_ext_req *)ctx; return rq->overwrite_all ? 1 : 0; }
 static void fo_arc_ext_done(void *x) {
   struct fo_ext_res *r = (struct fo_ext_res *)x;
   FO.busy = 0;
+  [[FO.root_vc navigationItem] setPrompt:0];
   char msg[160];
   if (r->st == FO_ARC_OK)
     snprintf(msg, sizeof msg, fo_zh ? "已解压 %zu 个文件（跳过 %zu 个）。" : "Extracted %zu files (%zu skipped).", r->ok, r->skip);
@@ -306,21 +317,21 @@ static void fo_arc_ext_done(void *x) {
 }
 static void fo_arc_ext_bg(void *x) {
   struct fo_ext_req *rq = (struct fo_ext_req *)x;
-  mkdir(rq->dest, 0755);
   struct fo_ext_res *r = (struct fo_ext_res *)calloc(1, sizeof *r);
-  FO.arc_cancel = 0;
   r->st = fo_arc_extract_to_dir(FO.arc_raw, FO.arc_raw_len, &FO.arc_list, rq->dest,
                                 fo_arc_ow_cb, fo_arc_prog_cb, rq, &r->ok, &r->skip);
   free(rq);
   dispatch_async_f(dispatch_get_main_queue(), r, fo_arc_ext_done);
 }
 static void fo_arc_ext_go(const char *dest, void *ctx) {
+  if (FO.busy) return;
   int ow = (ctx != 0);
-  if (!dest || dest[0] != '/') { fo_say(L("Invalid Path", "无效路径"), L("Destination must start with /.", "目标目录必须以 / 开头。")); return; }
+  if (!dest || dest[0] != '/' || strlen(dest) >= 1024) { fo_say(L("Invalid Path", "无效路径"), L("Destination must start with /.", "目标目录必须以 / 开头。")); return; }
   if (fo_is_protected_path(dest)) { fo_say(L("Protected Path", "受保护路径"), L("Cannot extract into a protected system location.", "不能解压到受保护的系统位置。")); return; }
   struct fo_ext_req *rq = (struct fo_ext_req *)calloc(1, sizeof *rq);
   snprintf(rq->dest, sizeof rq->dest, "%s", dest);
   rq->overwrite_all = ow;
+  __atomic_store_n(&FO.arc_cancel, 0, __ATOMIC_RELAXED);
   FO.busy = 1;
   dispatch_async_f(dispatch_get_global_queue(0, 0), rq, fo_arc_ext_bg);
 }
@@ -332,7 +343,7 @@ static void fo_arc_ext_act(struct fo_blk *b, id act) {
             b->tag ? L("Existing files will be overwritten.", "将覆盖同名已有文件。") : L("Existing files will be skipped.", "已存在的同名文件将跳过。"),
             fo_str(def), fo_arc_ext_go, (void *)b->tag);
 }
-static void fo_arc_cancel_act(struct fo_blk *b, id act) { (void)b; (void)act; FO.arc_cancel = 1; }
+static void fo_arc_cancel_act(struct fo_blk *b, id act) { (void)b; (void)act; __atomic_store_n(&FO.arc_cancel, 1, __ATOMIC_RELAXED); }
 
 static long fo_arc_secs(id me, SEL c, id t) {
   (void)me; (void)c; (void)t;

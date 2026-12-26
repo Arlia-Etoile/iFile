@@ -282,6 +282,26 @@ static int replace_entry(const char *path, void *ctx) {
   return 1;
 }
 
+// Synthetic archives each contain only proof.txt.
+static void test_optional_archives(void) {
+  const char *files[] = {"tests/01.7z", "tests/02.rar", "tests/03.tar.zst"};
+  for (size_t i = 0; i < 3; ++i) {
+    FILE *f = fopen(files[i], "rb");
+    uint8_t input[1024], *data = NULL;
+    assert(f);
+    size_t n = fread(input, 1, sizeof input, f), len = 0;
+    assert(n && n < sizeof input && !fclose(f));
+    fo_arc_list list;
+    assert(fo_arc_parse(input, n, "", &list) == FO_ARC_OK);
+    assert(list.count == 1 && !strcmp(list.items[0].path, "proof.txt"));
+    assert(fo_arc_extract_entry(input, n, &list, 0, 12, &data, &len) == FO_ARC_OK);
+    assert(len == 12 && !memcmp(data, "P9 verified\n", 12));
+    free(data);
+    fo_arc_free(&list);
+  }
+  printf("test_optional_archives OK\n");
+}
+
 static void test_archive(void) {
   char clean[1024];
   assert(fo_arc_safe_path("./a/b/c.txt", clean, sizeof clean) && !strcmp(clean, "a/b/c.txt"));
@@ -402,6 +422,7 @@ int main(void) {
   test_sqlite();
   test_compression();
   test_archive();
+  test_optional_archives();
   test_macho();
   printf("ALL 7 OPEN CORES UNIT TESTS PASSED\n");
   return 0;

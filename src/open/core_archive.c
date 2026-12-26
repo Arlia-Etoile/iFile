@@ -297,10 +297,93 @@ static fo_arc_status xz_decompress_buf(const uint8_t *in, size_t in_len, size_t 
 #endif
 }
 
+static void *fo_archive_library(void) {
+#ifdef __APPLE__
+  void *h = dlopen("/usr/lib/libarchive.2.dylib", 1);
+  if (!h) h = dlopen("/usr/lib/libarchive.dylib", 1);
+  if (!h) h = dlopen("/var/jb/usr/lib/libarchive.13.dylib", 1);
+  return h;
+#else
+  return dlopen("libarchive.so.13", 1);
+#endif
+}
+
+static fo_arc_status zstd_filter(const uint8_t *in, size_t n, size_t limit, uint8_t **out, size_t *len) {
+  void *h = fo_archive_library();
+  if (!h) return FO_ARC_UNSUPPORTED;
+  void *(*create)(void) = dlsym(h, "archive_read_new");
+  int (*release)(void *) = dlsym(h, "archive_read_free");
+  int (*enable)(void *) = dlsym(h, "archive_read_support_filter_zstd");
+  int (*raw)(void *) = dlsym(h, "archive_read_support_format_raw");
+  int (*start)(void *, const void *, size_t) = dlsym(h, "archive_read_open_memory");
+  int (*next)(void *, void **) = dlsym(h, "archive_read_next_header");
+  long (*read_data)(void *, void *, size_t) = dlsym(h, "archive_read_data");
+  if (!create || !release || !enable || !raw || !start || !next || !read_data) return FO_ARC_UNSUPPORTED;
+  void *ar = create(), *entry = 0;
+  if (!ar) return FO_ARC_ERR;
+  fo_arc_status status = FO_ARC_UNSUPPORTED;
+  uint8_t *data = 0;
+  size_t used = 0, cap = arc_initial_capacity(n, 3, 8192, limit);
+  // A warning here means libarchive would need an external program.
+  if (enable(ar) || raw(ar)) goto done;
+  status = FO_ARC_ERR;
+  if (start(ar, in, n) || next(ar, &entry)) goto done;
+  data = malloc(cap);
+  if (!data) goto done;
+  for (;;) {
+    uint8_t extra;
+    long r = used < cap ? read_data(ar, data + used, cap - used) : read_data(ar, &extra, 1);
+    if (r < 0) break;
+    if (!r) { status = FO_ARC_OK; *out = data; *len = used; data = 0; break; }
+    if (used == cap) {
+      if (cap == limit) { status = FO_ARC_TOO_LARGE; break; }
+      cap = cap > limit / 2 ? limit : cap * 2;
+      uint8_t *more = realloc(data, cap);
+      if (!more) break;
+      data = more; data[used] = extra;
+    }
+    used += (size_t)r;
+  }
+done:
+  free(data); release(ar);
+  return status;
+}
+
+static fo_arc_status zstd_decode(const uint8_t *in, size_t n, size_t limit, uint8_t **out, size_t *len) {
+#ifdef __APPLE__
+  void *h = dlopen("/usr/lib/libzstd.1.dylib", 1);
+  if (!h) h = dlopen("/usr/lib/libzstd.dylib", 1);
+  if (!h) h = dlopen("/var/jb/usr/lib/libzstd.1.dylib", 1);
+#else
+  void *h = dlopen("libzstd.so.1", 1);
+#endif
+  if (!h) return zstd_filter(in, n, limit, out, len);
+  unsigned long long (*size)(const void *, size_t) = dlsym(h, "ZSTD_getFrameContentSize");
+  size_t (*decode)(void *, size_t, const void *, size_t) = dlsym(h, "ZSTD_decompress");
+  unsigned (*error)(size_t) = dlsym(h, "ZSTD_isError");
+  int (*code)(size_t) = dlsym(h, "ZSTD_getErrorCode");
+  if (!size || !decode || !error || !code) return FO_ARC_UNSUPPORTED;
+  unsigned long long expected = size(in, n);
+  if (expected == (unsigned long long)-2) return FO_ARC_ERR;
+  if (expected != (unsigned long long)-1 && expected > limit) return FO_ARC_TOO_LARGE;
+  size_t cap = expected && expected <= limit ? expected : arc_initial_capacity(n, 3, 8192, limit);
+  for (;;) {
+    uint8_t *buf = malloc(cap);
+    if (!buf) return FO_ARC_ERR;
+    size_t r = decode(buf, cap, in, n);
+    if (!error(r)) { *out = buf; *len = r; return FO_ARC_OK; }
+    free(buf);
+    if (code(r) != 70 /* dstSize_tooSmall */) return FO_ARC_ERR;
+    if (cap == limit) return FO_ARC_TOO_LARGE;
+    cap = cap > limit / 2 ? limit : cap * 2;
+  }
+}
+
 fo_arc_status fo_arc_decompress(fo_arc_fmt fmt, const uint8_t *in, size_t in_len,
                                 size_t max_out, uint8_t **out, size_t *out_len) {
   if (!in || !in_len || !out || !out_len || !max_out) return FO_ARC_ERR;
   *out = 0; *out_len = 0;
+  if (fmt == FO_ARC_ZSTD) return zstd_decode(in, in_len, max_out, out, out_len);
   if (fmt == FO_ARC_GZIP) return zlib_inflate_buf(in, in_len, 16 + 15, max_out, out, out_len);
   if (fmt == FO_ARC_BZIP2 && in_len > 0xffffffffU) return FO_ARC_TOO_LARGE;
   if (fmt == FO_ARC_BZIP2) return bz2_decompress_buf(in, in_len, max_out, out, out_len);
@@ -602,6 +685,67 @@ static fo_arc_status parse_deb_or_ar(const uint8_t *b, size_t n, fo_arc_fmt fmt,
   return FO_ARC_OK;
 }
 
+// Restrict libarchive to the selected container. Never use filesystem extraction or external filters.
+static fo_arc_status read_optional_archive(const uint8_t *buf, size_t len, fo_arc_list *out) {
+  void *h = fo_archive_library();
+  if (!h) return FO_ARC_UNSUPPORTED;
+  void *(*create)(void) = dlsym(h, "archive_read_new");
+  int (*release)(void *) = dlsym(h, "archive_read_free");
+  int (*enable)(void *) = dlsym(h, out->fmt == FO_ARC_7Z ? "archive_read_support_format_7zip" :
+    len >= 8 && buf[6] == 1 ? "archive_read_support_format_rar5" : "archive_read_support_format_rar");
+  int (*start)(void *, const void *, size_t) = dlsym(h, "archive_read_open_memory");
+  int (*next)(void *, void **) = dlsym(h, "archive_read_next_header");
+  const char *(*name)(void *) = dlsym(h, "archive_entry_pathname");
+  unsigned (*type)(void *) = dlsym(h, "archive_entry_filetype");
+  long long (*size)(void *) = dlsym(h, "archive_entry_size");
+  long (*read_data)(void *, void *, size_t) = dlsym(h, "archive_read_data");
+  const char *(*hard)(void *) = dlsym(h, "archive_entry_hardlink");
+  if (!create || !release || !enable || !start || !next || !type || !name || !size || !read_data || !hard)
+    return FO_ARC_UNSUPPORTED;
+  void *ar = create(), *entry = 0;
+  if (!ar) return FO_ARC_ERR;
+  fo_arc_status status = FO_ARC_ERR;
+  size_t cap = 0, bytes = 0, allocated = 0;
+  if (enable(ar) != 0) { status = FO_ARC_UNSUPPORTED; goto done; }
+  if (start(ar, buf, len)) goto done;
+  for (size_t i = 0; ; ++i) {
+    int rc = next(ar, &entry);
+    if (rc == 1) { status = FO_ARC_OK; break; }
+    if (rc || !entry) break;
+    if (i >= ARC_MAX_ENTRIES) { status = FO_ARC_TOO_LARGE; break; }
+    char path[1024];
+    unsigned ft = type(entry);
+    if ((ft != 0100000 && ft != 0040000) || hard(entry) || !fo_arc_safe_path(name(entry), path, sizeof path)) continue;
+    long long n = ft == 0040000 ? 0 : size(entry);
+    if (n < 0 || (uint64_t)n > 32 * FO_MB - bytes) { status = FO_ARC_TOO_LARGE; break; }
+    if (bytes + n > allocated) {
+      allocated = bytes + n;
+      if (allocated < 16384) allocated = 16384;
+      else if (allocated < 16 * FO_MB) allocated *= 2;
+      uint8_t *p = realloc(out->owned_buf, allocated);
+      if (!p) break;
+      out->owned_buf = p;
+    }
+    fo_arc_entry e = {0};
+    e.offset = bytes; e.size = (uint64_t)n; e.is_dir = ft == 0040000; e.mode = e.is_dir ? 0755 : 0644;
+    while (n > 0) {
+      long r = read_data(ar, out->owned_buf + bytes, (size_t)n);
+      if (r <= 0 || r > n) goto done;
+      bytes += r; n -= r;
+    }
+    uint8_t tail;
+    if (read_data(ar, &tail, 1) != 0) goto done;
+    out->owned_len = bytes;
+    e.path = malloc(strlen(path) + 1);
+    if (!e.path) break;
+    memcpy(e.path, path, strlen(path) + 1);
+    if (!push_entry(out, &cap, &e)) { free(e.path); break; }
+  }
+done:
+  release(ar);
+  return status;
+}
+
 fo_arc_status fo_arc_parse(const uint8_t *buf, size_t len, const char *ext, fo_arc_list *out) {
   if (!buf || !len || !out) return FO_ARC_ERR;
   memset(out, 0, sizeof *out);
@@ -610,7 +754,7 @@ fo_arc_status fo_arc_parse(const uint8_t *buf, size_t len, const char *ext, fo_a
   if (fmt == FO_ARC_ZIP || fmt == FO_ARC_IPA) return parse_zip(buf, len, fmt, out);
   if (fmt == FO_ARC_TAR) return parse_tar(buf, len, out);
   if (fmt == FO_ARC_DEB || fmt == FO_ARC_AR) return parse_deb_or_ar(buf, len, fmt, out);
-  if (fmt == FO_ARC_GZIP || fmt == FO_ARC_BZIP2 || fmt == FO_ARC_XZ) {
+  if (fmt == FO_ARC_GZIP || fmt == FO_ARC_BZIP2 || fmt == FO_ARC_XZ || fmt == FO_ARC_ZSTD) {
     uint8_t *dec = 0; size_t dlen = 0;
     fo_arc_status st = fo_arc_decompress(fmt, buf, len, ARC_MAX_DECOMP_TAR, &dec, &dlen);
     if (st != FO_ARC_OK) return st;
@@ -631,7 +775,7 @@ fo_arc_status fo_arc_parse(const uint8_t *buf, size_t len, const char *ext, fo_a
     }
     return FO_ARC_OK;
   }
-  if (fmt == FO_ARC_ZSTD || fmt == FO_ARC_7Z || fmt == FO_ARC_RAR) return FO_ARC_UNSUPPORTED;
+  if (fmt == FO_ARC_7Z || fmt == FO_ARC_RAR) return read_optional_archive(buf, len, out);
   return FO_ARC_ERR;
 }
 
@@ -728,8 +872,27 @@ fo_arc_status fo_arc_extract_to_dir(const uint8_t *src, size_t src_len, const fo
   if (extracted_files) *extracted_files = 0;
   if (skipped_files) *skipped_files = 0;
   if (!list || !dest_dir || dest_dir[0] != '/') return FO_ARC_ERR;
-  int root_fd = open(dest_dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  int root_fd = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (root_fd < 0) return FO_ARC_ERR;
+  const char *part = dest_dir + 1;
+  while (*part) {
+    const char *slash = strchr(part, '/');
+    size_t n = slash ? (size_t)(slash - part) : strlen(part);
+    if (!n || n > 255 || (n == 1 && *part == '.') || (n == 2 && !memcmp(part, "..", 2))) {
+      close(root_fd); return FO_ARC_UNSAFE_PATH;
+    }
+    char component[256];
+    memcpy(component, part, n); component[n] = 0;
+    if (!slash && mkdirat(root_fd, component, 0755) && errno != EEXIST) {
+      int err = errno; close(root_fd); return err == ENOSPC ? FO_ARC_ENOSPC : FO_ARC_ERR;
+    }
+    int next = openat(root_fd, component, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    close(root_fd);
+    if (next < 0) return FO_ARC_UNSAFE_PATH;
+    root_fd = next;
+    if (!slash) break;
+    part = slash + 1;
+  }
 
   uint64_t written_total = 0;
   fo_arc_status final_st = FO_ARC_OK;
