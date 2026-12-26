@@ -12,7 +12,9 @@ static void keep(id me, id d) { if (d && !dom) { id i = o_id(me, s("providerDoma
 static id h_id(id me, SEL c) { id r = o_id(me, c); return r ? r : name; }
 static id h_dom(id me, SEL c) { id r = o_dom(me, c); if (r) keep(me, r); else if (foreign(me)) r = dom; return r; }
 static id h_doma(id me, SEL c, unsigned long a) { id r = o_doma(me, c, a); if (r) keep(me, r); else if (foreign(me)) r = dom; return r; }
+Class object_getClass(id);
 static void *hook(const char *k, const char *n, void *f) { Method m = class_getInstanceMethod(objc_getClass(k), s(n)); return m ? (void *)method_setImplementation(m, (IMP)f) : 0; }
+static void *hookClass(const char *k, const char *n, void *f) { Class c = objc_getClass(k); Method m = c ? class_getInstanceMethod(object_getClass((id)c), s(n)) : 0; return m ? (void *)method_setImplementation(m, (IMP)f) : 0; }
 // DesktopServices lists such a folder only from the items it already knows: look every item up when the folder changed.
 struct sta { char a[48]; long mt, mn; char b[200]; }; int stat(const char *, void *);
 static int lk; int usleep(unsigned); char *strcpy(char *, const char *); int strcmp(const char *, const char *);
@@ -109,7 +111,7 @@ static id (*o_up)(id, SEL), (*o_fup)(id, SEL); static int top(id me) { const cha
 static id h_up(id me, SEL c) { return top(me) ? 0 : o_up(me, c); }
 static id h_fup(id me, SEL c) { return top(me) ? 0 : o_fup(me, c); }
 // shareddocuments://PATH of a folder outside "On My iPhone": the app itself gets no further than its first page.
-void *dlsym(void *, const char *); static char want[1024], ways[1024]; static int tries; static unsigned long ticket; Class object_getClass(id);
+void *dlsym(void *, const char *); static char want[1024], ways[1024]; static int tries; static unsigned long ticket;
 static id seek(id vc, Class k, int deep) { if (!vc || deep > 24) return 0; if (S(BOOL, Class)(vc, s("isKindOfClass:"), k)) return S(id)(S(id)(vc, s("viewIfLoaded")), s("window")) ? vc : 0;
   id l = S(id)(vc, s("childViewControllers")); for (unsigned long i = S(unsigned long)(l, s("count")); i-- > 0;) { id r = seek(S(id, unsigned long)(l, s("objectAtIndex:"), i), k, deep + 1); if (r) return r; } return 0; }
 #define NOTE(...) if (LOGF) { FILE *f_ = fopen(LOGF, "a"); if (f_) { fprintf(f_, "%.3f ", now()); fprintf(f_, __VA_ARGS__); fclose(f_); } }
@@ -143,6 +145,16 @@ static void *owner_(id); static int fixed(id me) { if (owner_(me)) return 1; con
 #define LOOK 0x90800u /* what the app itself leaves of a folder of root's */
 static unsigned h_perm(id me, SEL c, unsigned a) { unsigned r = o_perm(me, c, a); return r & 0xffffffu & ~LOOK && fixed(me) ? r & ~(0xffffffu & ~LOOK) : r; }
 static unsigned h_perme(id me, SEL c, unsigned a, id *e) { unsigned r = o_perme(me, c, a, e); return r & 0xffffffu & ~LOOK && fixed(me) ? r & ~(0xffffffu & ~LOOK) : r; }
+// Deleting outside "On My iPhone" goes to Files' Recently Deleted (Trash) when that Trash is enabled, and Put Back restores to the original folder.
+static id (*o_trashNode)(id, SEL, id), (*o_relPath)(id, SEL, id), (*o_origParent)(id, SEL, id, id);
+static int trashUsable(id tr) { const char *tp = tr ? whereIs(tr) : 0; struct st64 st; return tp && !lstat(tp, &st) && (st.mode & 0170000) == 0040000 && !access(tp, 3); }
+static id h_trashNode(id me, SEL c, id node) { id r = o_trashNode(me, c, node); if (r || !node || !ways[0] || !foreign(node) || fixed(node)) return r;
+  if (S(BOOL)(node, s("isTrashed")) || S(BOOL)(node, s("isInTrash"))) return 0;
+  id root = S(id, id)((id)objc_getClass("FINode"), s("fiNodeFromURL:"), url(ways)); if (!root) return 0;
+  id d = S(id)(root, s("fiDomain")); if (d && S(BOOL, SEL)(d, s("respondsToSelector:"), s("supportsSyncingTrash")) && !S(BOOL)(d, s("supportsSyncingTrash"))) return 0;
+  id tr = o_trashNode(me, c, root); return trashUsable(tr) ? tr : 0; }
+static id h_relPath(id me, SEL c, id parent) { if (parent && foreign(parent)) { const char *p = whereIs(parent); if (p && p[0] == '/' && p[1]) return S(id, const char *)((id)objc_getClass("NSString"), s("stringWithUTF8String:"), p); } return o_relPath(me, c, parent); }
+static id h_origParent(id me, SEL c, id rel, id node) { const char *p = rel ? S(const char *)(rel, s("UTF8String")) : 0; if (p && p[0] == '/' && p[1]) { struct st64 st; if (stat(p, &st) || (st.mode & 0170000) != 0040000) return 0; return S(id, id)((id)objc_getClass("FINode"), s("fiNodeFromURL:"), url(p)); } return o_origParent(me, c, rel, node); }
 static void way(const char *to, const char *as) { char b[1100], t[1024]; snprintf(b, sizeof b, "%s/%s", ways, as); if (readlink(b, t, sizeof t) < 0) symlink(to, b); }
 static void enter(void) { id u = S(id, id)(S(id)((id)objc_getClass("NSFileManager"), s("defaultManager")), s("containerURLForSecurityApplicationGroupIdentifier:"), S(id, const char *)((id)objc_getClass("NSString"), s("stringWithUTF8String:"), "group.com.apple.FileProvider.LocalStorage"));
   const char *p = u ? S(const char *)(S(id)(u, s("path")), s("UTF8String")) : 0; if (LOGF) { FILE *f = fopen(LOGF, "a"); if (f) { fprintf(f, "group %s\n", p ? p : "-"); fclose(f); } } if (!p || strlen(p) > 900) return; const char *q = strncmp(p, "/var/", 5) ? "" : "/private"; snprintf(ways, sizeof ways, "%s%s/File Provider Storage", q, p); wayl = strlen(ways);
@@ -211,7 +223,7 @@ static void start(void *x) { static int turn; if (!objc_getClass("FIDSNode") || 
   o_id = hook("FINode", "providerDomainID", h_id); o_dom = hook("FINode", "cachedDomain", h_dom); o_doma = hook("FINode", "cachedDomain:", h_doma);
   for (int i = 0; i < 1; ++i) { zq[i] = dispatch_queue_create("idroid.sizes", 0); dispatch_set_target_queue(zq[i], dispatch_get_global_queue(17, 0)); } recall(); o_size = hook("FINode", "fileSize", h_size);
   o_count = hook("FINode", "childItemCount", h_count); o_loc = hook("NSBundle", "localizedStringForKey:value:table:", h_loc); if (class_getInstanceMethod(objc_getClass("NSBundle"), s("localizedStringForKey:value:table:localizations:"))) o_loc4 = hook("NSBundle", "localizedStringForKey:value:table:localizations:", h_loc4);
-  o_perm = hook("FIDSNode", "nodePermissions:", h_perm); o_perme = hook("FIDSNode", "nodePermissions:error:", h_perme); o_title = hook("FINode", "displayName", h_title); o_file = hook("FINode", "filename", h_file); o_face = hook("FINode", "folderIcon", h_face); o_small = hook("FINode", "simplifiedFolderIcon", h_small); enter(); o_up = hook("FIDSNode", "parent", h_up); o_fup = hook("FIDSNode", "fileParent", h_fup); o_it = hook("FIDSNode", "iteratorWithOptions:", h_it);
+  o_perm = hook("FIDSNode", "nodePermissions:", h_perm); o_perme = hook("FIDSNode", "nodePermissions:error:", h_perme); o_trashNode = hook("FIMoveToTrashOperation", "trashNodeForNode:", h_trashNode); o_relPath = hookClass("FIPutBackOperation", "relativePathTo:", h_relPath); o_origParent = hookClass("FIPutBackOperation", "originalParentFrom:to:", h_origParent); o_title = hook("FINode", "displayName", h_title); o_file = hook("FINode", "filename", h_file); o_face = hook("FINode", "folderIcon", h_face); o_small = hook("FINode", "simplifiedFolderIcon", h_small); enter(); o_up = hook("FIDSNode", "parent", h_up); o_fup = hook("FIDSNode", "fileParent", h_fup); o_it = hook("FIDSNode", "iteratorWithOptions:", h_it);
 }
 // Not at once: when the loader brings this in, the app's own frameworks are not set up yet.
 __attribute__((constructor)) static void init(void) {
