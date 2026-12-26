@@ -83,7 +83,9 @@ typedef enum {
   FO_SAVE_BACKUP_FAIL = 3,
   FO_SAVE_NEED_INPLACE_LINK = 4,
   FO_SAVE_NEED_INPLACE_META = 5,
-  FO_SAVE_WRITE_FAIL = 6
+  FO_SAVE_WRITE_FAIL = 6,
+  FO_SAVE_RESTORED = 7,
+  FO_SAVE_RESTORE_FAIL = 8
 } fo_save_rc;
 
 typedef struct {
@@ -266,6 +268,40 @@ static int fo_ensure_backup(fo_file *f) {
   return f->backed;
 }
 
+// Keep the affected bytes until a confirmed in-place update reaches disk.
+static int fo_pwrite_all(int fd, const uint8_t *p, size_t n, long long off) {
+  while (n) {
+    long w = pwrite(fd, p, n, off);
+    if (w <= 0) return 0;
+    p += w; off += w; n -= (size_t)w;
+  }
+  return 1;
+}
+static fo_save_rc fo_inplace(fo_file *f, int fd, const uint8_t *data, size_t len, long long off, int resize) {
+  struct fo_stat64 cur;
+  size_t before = resize ? (size_t)f->st.size : len;
+  uint8_t *undo = malloc(before ? before : 1);
+  fo_save_rc result = FO_SAVE_WRITE_FAIL;
+  if (!undo || pread(fd, undo, before, off) != (long)before) goto done;
+  if (fstat(fd, &cur) || !fo_stat_same(&cur, &f->st)) { result = FO_SAVE_CHANGED; goto done; }
+  if (fo_pwrite_all(fd, data, len, off) && (!resize || !ftruncate(fd, (long long)len)) &&
+      !fsync(fd) && !fstat(fd, &cur)) {
+    f->st = cur;
+    result = FO_SAVE_OK;
+  } else if (fo_pwrite_all(fd, undo, before, off) && (!resize || !ftruncate(fd, f->st.size)) &&
+             !fsync(fd) && !fstat(fd, &cur)) {
+    f->st = cur;
+    result = FO_SAVE_RESTORED;
+  } else {
+    f->ro = FO_RO_PERM;
+    result = FO_SAVE_RESTORE_FAIL;
+  }
+done:
+  free(undo);
+  if (close(fd) && result == FO_SAVE_OK) result = FO_SAVE_WRITE_FAIL;
+  return result;
+}
+
 static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int allow_inplace) {
   if (!f || f->fd < 0 || f->ro != FO_RO_NONE) return FO_SAVE_READONLY;
   // Re-verify file hasn't changed since opened
@@ -292,16 +328,7 @@ static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int
     int wfd = openat(dfd, sl + 1, FO_O_RDWR | FO_O_NOFOLLOW | FO_O_NONBLOCK | FO_O_CLOEXEC);
     close(dfd);
     if (wfd < 0) return FO_SAVE_WRITE_FAIL;
-    struct fo_stat64 cur;
-    if (fstat(wfd, &cur) || !fo_stat_same(&cur, &f->st)) { close(wfd); return FO_SAVE_CHANGED; }
-    if (!fo_write_all(wfd, data, len) || ftruncate(wfd, (long long)len) || fsync(wfd)) {
-      close(wfd);
-      return FO_SAVE_WRITE_FAIL;
-    }
-    struct fo_stat64 ns;
-    if (!fstat(wfd, &ns)) f->st = ns;
-    close(wfd);
-    return FO_SAVE_OK;
+    return fo_inplace(f, wfd, data, len, 0, 1);
   }
 
   // Atomic temp file + fcopyfile(metadata: stat|xattr|acl = 7) + fsync + renameat
@@ -366,18 +393,7 @@ static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, 
     int wfd = openat(dfd, sl + 1, FO_O_RDWR | FO_O_NOFOLLOW | FO_O_NONBLOCK | FO_O_CLOEXEC);
     close(dfd);
     if (wfd < 0) return FO_SAVE_WRITE_FAIL;
-    struct fo_stat64 cur;
-    if (fstat(wfd, &cur) || !fo_stat_same(&cur, &f->st)) { close(wfd); return FO_SAVE_CHANGED; }
-    size_t done = 0;
-    while (done < plen_bytes) {
-      long n = pwrite(wfd, patch + done, plen_bytes - done, (long long)(off + done));
-      if (n <= 0) { close(wfd); return FO_SAVE_WRITE_FAIL; }
-      done += (size_t)n;
-    }
-    int ok = !fsync(wfd) && !fstat(wfd, &cur);
-    if (close(wfd) || !ok) return FO_SAVE_WRITE_FAIL;
-    f->st = cur;
-    return FO_SAVE_OK;
+    return fo_inplace(f, wfd, patch, plen_bytes, (long long)off, 0);
   }
   char tmp[64]; snprintf(tmp, sizeof tmp, ".fo-%08x%08x", arc4random(), arc4random());
   int tfd = openat(dfd, tmp, FO_O_RDWR | FO_O_CREAT | FO_O_EXCL | FO_O_NOFOLLOW | FO_O_CLOEXEC, 0600);

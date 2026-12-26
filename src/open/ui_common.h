@@ -330,7 +330,9 @@ static void fo_save_done_main(void *x) {
     return;
   }
   free(FO.pend_data); FO.pend_data = 0; FO.pend_len = 0;
-  id msg = rc == FO_SAVE_CHANGED ? L("The file changed on disk since you opened it. Not overwritten.", "打开后文件已被改动，为避免覆盖已取消保存。")
+  id msg = rc == FO_SAVE_RESTORED ? L("Write failed. The previous bytes were restored.", "写入失败，已恢复写入前的内容。")
+         : rc == FO_SAVE_RESTORE_FAIL ? L("Write and recovery failed. Check the first-save backup before proceeding.", "写入及恢复均失败。请先检查首次保存时的备份。")
+         : rc == FO_SAVE_CHANGED ? L("The file changed on disk since you opened it. Not overwritten.", "打开后文件已被改动，为避免覆盖已取消保存。")
          : rc == FO_SAVE_BACKUP_FAIL ? L("Could not create first-save backup copy. Original untouched.", "首次保存前创建备份失败，原文件未改动。")
          : rc == FO_SAVE_READONLY ? L("This file is read only.", "此文件只读。")
          : L("Write failed. If you chose Write In Place, check the file before retrying.", "写入失败。如果选择了就地写入，请先检查文件内容再重试。");
@@ -397,9 +399,8 @@ static void fo_act_find(struct fo_blk *b, id act) {
 static void fo_act_goto_line_cb(const char *s, void *ctx) {
   (void)ctx;
   if (!s || !*s || !FO.tv) return;
-  long long ln = 0;
-  for (const char *p = s; *p >= '0' && *p <= '9'; ++p) ln = ln * 10 + (*p - '0');
-  if (ln < 1) return;
+  uint64_t ln = 0;
+  if (!fo_parse_offset(s, strlen(s), &ln) || !ln) return;
   id txt = [FO.tv text];
   const char *u = [txt UTF8String];
   if (!u) return;
