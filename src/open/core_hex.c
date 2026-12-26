@@ -1,6 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core_hex.h"
 
+int fo_parse_offset(const char *s, size_t n, uint64_t *value) {
+  if (!s || !value || !n) return 0;
+  unsigned base = n >= 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') ? 16 : 10;
+  size_t i = base == 16 ? 2 : 0;
+  if (i == n) return 0;
+  uint64_t v = 0;
+  for (; i < n; ++i) {
+    unsigned c = fo_lower((unsigned char)s[i]);
+    unsigned d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : 16;
+    if (d >= base || v > (UINT64_MAX - d) / base) return 0;
+    v = v * base + d;
+  }
+  *value = v;
+  return 1;
+}
+
 int fo_unhex(const char *s, size_t n, uint8_t *out, size_t cap) {
   if (!s || (!out && cap)) return -1;
   size_t j = 0;

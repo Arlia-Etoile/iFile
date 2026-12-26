@@ -3,6 +3,8 @@
 #pragma once
 #include "core_base.h"
 
+int fo_parse_offset(const char *s, size_t n, uint64_t *value);
+
 // Parses hex string (ignoring ASCII whitespace) into out[0..cap-1]. Returns byte count or -1 on error.
 int fo_unhex(const char *s, size_t n, uint8_t *out, size_t cap);
 

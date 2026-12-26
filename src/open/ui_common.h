@@ -466,15 +466,17 @@ static void fo_act_text_save(struct fo_blk *b, id act) {
     return;
   }
   id txt = [FO.tv text];
-  const char *u = txt ? [txt UTF8String] : "";
+  id utf8 = [txt dataUsingEncoding:4];
+  if (!utf8) { fo_say(L("Encoding Error", "编码错误"), @"UTF-8"); return; }
+  const char *u = [utf8 length] ? [utf8 bytes] : "";
   // Restore original newline style (CRLF / CR / LF)
   fo_buf nlbuf; fo_buf_init(&nlbuf, 4 * FO_MB);
-  if (!fo_text_apply_newline(u, strlen(u), FO.nl_style, &nlbuf)) {
+  if (!fo_text_apply_newline(u, [utf8 length], FO.nl_style, &nlbuf)) {
     fo_buf_free(&nlbuf);
     fo_say(L("Not Saved", "未保存"), L("Text too large to save.", "文本超出保存上限。"));
     return;
   }
-  id nls = fo_str(nlbuf.data ? nlbuf.data : "");
+  id nls = [[[C(NSString) alloc] initWithBytes:nlbuf.data ? nlbuf.data : "" length:nlbuf.len encoding:4] autorelease];
   fo_buf_free(&nlbuf);
   id enc_data = [nls dataUsingEncoding:fo_ns_enc(FO.enc)];
   if (!enc_data) {
@@ -537,7 +539,8 @@ static void fo_text_done_main(void *x) {
   [FO.tv setText:r->draft ? r->draft : r->text];
   int recovered = r->draft != 0;
   [r->draft release];
-  [FO.tv scrollRangeToVisible:(fo_range){ 0, 0 }];
+  unsigned long end = FO.kind == FO_LOG && r->off + (int64_t)r->used == FO.file.st.size ? [r->text length] : 0;
+  [FO.tv scrollRangeToVisible:(fo_range){ end, 0 }];
   [r->text release];
 
   char pr[160];
@@ -579,7 +582,7 @@ static void fo_text_bg(void *x) {
   struct fo_text_res *r = (struct fo_text_res *)calloc(1, sizeof *r);
   int64_t sz = FO.file.st.size;
   int big = (sz > 2 * (int64_t)FO_MB);
-  if (off < 0) off = 0;
+  if (!big || off < 0) off = 0;
   if (off > sz) off = sz;
   size_t len = (big && sz - off > 65536) ? 65536 : (size_t)(sz - off);
   uint8_t *buf = (uint8_t *)malloc(len ? len : 1);
@@ -604,7 +607,7 @@ static void fo_text_bg(void *x) {
       const char *u = [s UTF8String];
       r->nl = u ? fo_text_newline(u, strlen(u)) : FO_NL_LF;
       // Only editable when small, writable, and round-trip encodable
-      r->editable = (!big && FO.file.ro == FO_RO_NONE);
+      r->editable = (!big && off == 0 && used == (size_t)sz && FO.file.ro == FO_RO_NONE);
       r->text = s;
       if (r->editable) r->draft = fo_read_draft(0);
       // Auto-pretty JSON/XML view-only if small and user opened specifically as JSON/XML? Keep editable text first and offer Pretty View toggle!
@@ -629,16 +632,8 @@ static void fo_hex_goto_cb(const char *s, void *ctx) {
   (void)ctx;
   if (!s || !*s) return;
   uint64_t v = 0;
-  if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
-    for (const char *p = s + 2; *p; ++p) {
-      unsigned char c = (unsigned char)*p;
-      if (c >= '0' && c <= '9') v = v * 16 + (c - '0');
-      else if (c >= 'a' && c <= 'f') v = v * 16 + (c - 'a' + 10);
-      else if (c >= 'A' && c <= 'F') v = v * 16 + (c - 'A' + 10);
-      else break;
-    }
-  } else {
-    for (const char *p = s; *p >= '0' && *p <= '9'; ++p) v = v * 10 + (uint64_t)(*p - '0');
+  if (!fo_parse_offset(s, strlen(s), &v)) {
+    fo_say(L("Invalid Offset", "无效偏移"), fo_str(s)); return;
   }
   if (v >= (uint64_t)FO.file.st.size && FO.file.st.size > 0) v = (uint64_t)FO.file.st.size - 1;
   fo_load_hex_page(v & ~7ULL);
@@ -712,22 +707,8 @@ static void fo_hex_edit_cb(const char *s, void *ctx) {
     return;
   }
   uint64_t off = 0;
-  const char *p = s;
-  if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
-    for (p += 2; p < eq; ++p) {
-      unsigned char c = (unsigned char)*p;
-      if (c >= '0' && c <= '9') off = off * 16 + (c - '0');
-      else if (c >= 'a' && c <= 'f') off = off * 16 + (c - 'a' + 10);
-      else if (c >= 'A' && c <= 'F') off = off * 16 + (c - 'A' + 10);
-      else if (c == ' ') continue;
-      else { fo_say(L("Invalid Offset", "无效偏移"), fo_str(s)); return; }
-    }
-  } else {
-    for (; p < eq; ++p) {
-      if (*p >= '0' && *p <= '9') off = off * 10 + (uint64_t)(*p - '0');
-      else if (*p == ' ') continue;
-      else { fo_say(L("Invalid Offset", "无效偏移"), fo_str(s)); return; }
-    }
+  if (!fo_parse_offset(s, (size_t)(eq - s), &off)) {
+    fo_say(L("Invalid Offset", "无效偏移"), fo_str(s)); return;
   }
   uint8_t patch[256];
   int m = fo_unhex(eq + 1, strlen(eq + 1), patch, sizeof patch);

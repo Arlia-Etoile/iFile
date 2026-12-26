@@ -158,6 +158,13 @@ static void test_plist(void) {
 }
 
 static void test_hex(void) {
+  uint64_t offset;
+  assert(fo_parse_offset("0xFf", 4, &offset) && offset == 255);
+  assert(fo_parse_offset("18446744073709551615", 20, &offset) && offset == UINT64_MAX);
+  assert(!fo_parse_offset("18446744073709551616", 20, &offset));
+  assert(!fo_parse_offset("0x10000000000000000", 19, &offset));
+  assert(!fo_parse_offset("0x", 2, &offset));
+  assert(!fo_parse_offset("1z", 2, &offset));
   uint8_t b[8];
   assert(fo_unhex("de ad BE ef", 11, b, 8) == 4);
   assert(b[0] == 0xde && b[1] == 0xad && b[2] == 0xbe && b[3] == 0xef);

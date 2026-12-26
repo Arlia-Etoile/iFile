@@ -137,7 +137,7 @@ static void fo_open_dispatch_main(void *x) {
     case FO_PKG:     fo_open_archive_vc(); break;
     case FO_MACHO:   fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_macho_bg); break;
     case FO_FONT:    fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_font_bg); break;
-    case FO_LOG:     fo_load_text_chunk(fo_tail_offset(FO.file.st.size, 65536), 0); break;
+    case FO_LOG:     fo_load_text_chunk(FO.file.st.size > 2 * FO_MB ? fo_tail_offset(FO.file.st.size, 65536) : 0, 0); break;
     case FO_JSON:
     case FO_XML:
     case FO_TEXT:
