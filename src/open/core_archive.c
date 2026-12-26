@@ -950,3 +950,97 @@ fo_arc_status fo_arc_extract_to_dir(const uint8_t *src, size_t src_len, const fo
   close(root_fd);
   return final_st;
 }
+
+static void arc_put32(uint8_t *p, uint32_t v) {
+  for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i));
+}
+static uint32_t arc_crc(const uint8_t *p, size_t n) {
+  uint32_t v = 0xffffffffu;
+  while (n--) {
+    v ^= *p++;
+    for (int i = 0; i < 8; ++i) v = (v >> 1) ^ ((v & 1) ? 0xedb88320u : 0);
+  }
+  return ~v;
+}
+
+// Replace a regular member, keeping sibling payloads and metadata byte-for-byte.
+uint8_t *fo_arc_replace(const uint8_t *src, size_t len, const fo_arc_list *list, size_t index,
+                        const uint8_t *data, size_t size, size_t *result) {
+  if (!src || !data || !result || !list || list->owned_buf || index >= list->count ||
+      size > 2 * FO_MB || len > 16 * FO_MB) return 0;
+  const fo_arc_entry *e = &list->items[index];
+  if (e->is_dir || e->is_link || e->offset >= len || e->size > 2 * FO_MB) return 0;
+  size_t off = e->offset;
+  if (list->fmt == FO_ARC_TAR) {
+    if (off < 512 || off % 512 || len % 512 || !tar_checksum_ok(src + off - 512)) return 0;
+    const uint8_t *h = src + off - 512;
+    if (h[156] != 0 && h[156] != '0') return 0;
+    size_t old = (e->size + 511) & ~(size_t)511, padded = (size + 511) & ~(size_t)511;
+    if (old > len - off) return 0;
+    *result = len - old + padded;
+    uint8_t *out = calloc(1, *result);
+    if (!out) return 0;
+    memcpy(out, src, off);
+    memcpy(out + off, data, size);
+    memcpy(out + off + padded, src + off + old, len - off - old);
+    uint8_t *header = out + off - 512;
+    snprintf((char *)header + 124, 12, "%011lo", (unsigned long)size);
+    memset(header + 148, ' ', 8);
+    unsigned sum = 0;
+    for (int j = 0; j < 512; ++j) sum += header[j];
+    snprintf((char *)header + 148, 7, "%06o", sum);
+    return out;
+  }
+  if ((list->fmt != FO_ARC_ZIP && list->fmt != FO_ARC_IPA) || len - off < 30 ||
+      memcmp(src + off, "PK\x03\x04", 4) || (fo_le16(src + off + 6) & 9)) return 0;
+  size_t pos = off + 30 + fo_le16(src + off + 26) + fo_le16(src + off + 28);
+  size_t end = len - 22;
+  while (memcmp(src + end, "PK\x05\x06", 4) || end + 22 + fo_le16(src + end + 20) != len) {
+    if (!end || len - end > 65557) return 0;
+    --end;
+  }
+  size_t cd = fo_le32(src + end + 16), entries = fo_le16(src + end + 10);
+  if (fo_le32(src + end + 4) || cd > end || fo_le32(src + end + 12) != end - cd ||
+      pos > cd || e->csize > cd - pos || e->csize != fo_le32(src + off + 18)) return 0;
+  size_t old = e->csize, total = len - old + size;
+  uint8_t *out = malloc(total);
+  if (!out) return 0;
+  memcpy(out, src, pos);
+  memcpy(out + pos, data, size);
+  memcpy(out + pos + size, src + pos + old, len - pos - old);
+  uint32_t crc = arc_crc(data, size);
+  out[off+8] = out[off+9] = 0;
+  arc_put32(out + off + 14, crc);
+  arc_put32(out + off + 18, size);
+  arc_put32(out + off + 22, size);
+  size_t cursor = cd;
+  int replaced = 0;
+  for (size_t j = 0; j < entries; ++j) {
+    if (end - cursor < 46 || memcmp(src + cursor, "PK\x01\x02", 4)) goto reject;
+    const uint8_t *record = src + cursor;
+    size_t step = 46 + fo_le16(record + 28) + fo_le16(record + 30) + fo_le16(record + 32);
+    if (step > end - cursor) goto reject;
+    uint8_t *patched = out + (cursor - old + size);
+    size_t at = fo_le32(record + 42);
+    if (at >= cd) goto reject;
+    if (at == off) {
+      if (replaced || (fo_le16(record + 8) & 9)) goto reject;
+      patched[10] = patched[11] = 0;
+      arc_put32(patched + 16, crc);
+      arc_put32(patched + 20, size);
+      arc_put32(patched + 24, size);
+      replaced = 1;
+    } else if (at > off) {
+      if (at < pos + old) goto reject;
+      arc_put32(patched + 42, at - old + size);
+    }
+    cursor += step;
+  }
+  if (!replaced || cursor != end) goto reject;
+  arc_put32(out + (end - old + size) + 16, cd - old + size);
+  *result = total;
+  return out;
+reject:
+  free(out);
+  return 0;
+}

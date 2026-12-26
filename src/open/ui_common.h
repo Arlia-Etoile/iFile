@@ -146,7 +146,7 @@ static struct {
   size_t sql_ntables;
   // Archive state
   uint8_t *arc_raw;
-  size_t arc_raw_len;
+  size_t arc_raw_len, member;
   fo_arc_list arc_list;
   volatile int arc_cancel;
   // Pending save buffer for in-place confirmation
@@ -173,7 +173,7 @@ static int fo_is_dirty_now(void) {
 static void fo_draft_key(void) {
   struct fo_stat64 *s = &FO.file.st;
   snprintf(FO.draft, sizeof FO.draft, "Open-%x-%lx-%lx-%lx-%lx-%lx-%d.draft",
-           (unsigned)s->dev, s->ino, s->t[2], s->t[3], s->t[4], s->t[5], FO.kind == FO_PLIST);
+           (unsigned)s->dev, s->ino, s->t[2], s->t[3], s->t[4], s->t[5], FO.member ? (int)FO.member + 1 : FO.kind == FO_PLIST);
 }
 static int fo_draft_dir(void) {
   const char *home = getenv("HOME");
@@ -246,7 +246,7 @@ static void fo_session_reset(void) {
   if (FO.sql_tables) { fo_sql_free_tables(FO.sql_tables, FO.sql_ntables); FO.sql_tables = 0; FO.sql_ntables = 0; }
   if (FO.sql_db) { fo_sql_close(FO.sql_db); FO.sql_db = 0; }
   fo_arc_free(&FO.arc_list);
-  free(FO.arc_raw); FO.arc_raw = 0; FO.arc_raw_len = 0;
+  FO.member = 0; free(FO.arc_raw); FO.arc_raw = 0; FO.arc_raw_len = 0;
   free(FO.macho_ent); FO.macho_ent = 0;
   free(FO.pend_data); FO.pend_data = 0; FO.pend_len = 0;
   [FO.spin release]; FO.spin = 0;
@@ -319,6 +319,16 @@ static void fo_save_done_main(void *x) {
       FO.original_text = [[FO.tv text] copy];
     }
     free(FO.pend_data); FO.pend_data = 0; FO.pend_len = 0;
+    if (FO.member) {
+      FO.member = 0;
+      [FO.original_text release]; FO.original_text = 0;
+      [FO.raw_text release]; FO.raw_text = 0;
+      fo_arc_free(&FO.arc_list);
+      free(FO.arc_raw); FO.arc_raw = 0; FO.arc_raw_len = 0;
+      fo_draft_key();
+      fo_open_archive_vc();
+      return;
+    }
     if (FO.pend_is_plist == 2) {
       fo_sql_close(FO.sql_db); FO.sql_db = 0;
       fo_sql_free_tables(FO.sql_tables, FO.sql_ntables); FO.sql_tables = 0; FO.sql_ntables = 0;
@@ -356,7 +366,12 @@ static void fo_save_done_main(void *x) {
 static void fo_run_save_bg(void *x) {
   int allow_inplace = (x != 0);
   fo_save_rc rc;
-  if (FO.sql_db && fo_sql_live()) rc = FO_SAVE_CHANGED;
+  if (FO.member) {
+    size_t n = 0;
+    uint8_t *archive = fo_arc_replace(FO.arc_raw, FO.arc_raw_len, &FO.arc_list, FO.member - 1, FO.pend_data, FO.pend_len, &n);
+    rc = archive ? fo_save_bytes(&FO.file, archive, n, allow_inplace) : FO_SAVE_WRITE_FAIL;
+    free(archive);
+  } else if (FO.sql_db && fo_sql_live()) rc = FO_SAVE_CHANGED;
   else if (FO.pend_is_patch) rc = fo_save_patch(&FO.file, FO.pend_off, FO.pend_data, FO.pend_len, allow_inplace);
   else rc = fo_save_bytes(&FO.file, FO.pend_data, FO.pend_len, allow_inplace);
   struct fo_save_res *sr = (struct fo_save_res *)calloc(1, sizeof *sr);
@@ -375,6 +390,7 @@ static void fo_save_prompt(void *ctx) {
   id warning = FO.pend_is_patch ?
     L("Back up the current version and change these bytes? This may invalidate signatures or damage the file.", "备份当前版本并修改这些字节？这可能使签名失效或损坏文件。") :
     L("Back up the current version and replace the original? If backup fails, nothing will be written.", "备份当前版本并覆盖原件？备份失败时不会写入。");
+  if (FO.member) warning = L("Replace this text entry in the original archive after backup? Editing a signed package may invalidate its signature.", "备份后替换原压缩包中的文本条目？修改已签名的安装包可能使签名失效。");
   fo_confirm([fo_str(FO.file.orig_path) lastPathComponent], warning, L("Back Up & Save", "备份并保存"), 0, fo_save_authorized, 0);
 }
 static void fo_begin_save(const uint8_t *bytes, size_t len, int is_patch, uint64_t off, int is_plist) {
@@ -641,7 +657,7 @@ static void fo_text_done_main(void *x) {
   }
   [a addObject:fo_tool_act(L("Toggle Wrap", "切换自动换行"), @"arrow.turn.down.left", (void *)fo_act_wrap, 0, 0)];
   [a addObject:fo_tool_act(L("Font Size", "字号"), @"textformat.size", (void *)fo_act_font, 0, 0)];
-  [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+  if (!FO.member) [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
   [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
   if (r->editable) fo_text_buttons();
   free(r);
@@ -914,7 +930,7 @@ static void fo_macho_done_main(void *x) {
     [a addObject:fo_tool_act(L("Entitlements", "权限声明"), @"checkmark.shield", (void *)fo_macho_show_ent, 0, 0)];
     [a addObject:fo_tool_act(L("Strings", "提取字符串"), @"text.quote", (void *)fo_macho_show_strings, 0, 0)];
   }
-  [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+  if (!FO.member) [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
   [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
   if (FO.file.ro == FO_RO_NONE) fo_add_button(FO.root_vc, L("Edit", "编辑"), (void *)fo_act_switch_hex, 0, 0);
   free(r->sum); free(r);

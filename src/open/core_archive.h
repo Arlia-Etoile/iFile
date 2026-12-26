@@ -89,3 +89,6 @@ fo_arc_status fo_arc_extract_to_dir(const uint8_t *src, size_t src_len, const fo
                                     const char *dest_dir, fo_arc_overwrite_cb ow_cb,
                                     fo_arc_progress_cb prog_cb, void *cb_ctx,
                                     size_t *extracted_files, size_t *skipped_files);
+
+uint8_t *fo_arc_replace(const uint8_t *, size_t, const fo_arc_list *, size_t,
+                        const uint8_t *, size_t, size_t *);

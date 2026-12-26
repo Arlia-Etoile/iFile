@@ -370,6 +370,14 @@ static void test_archive(void) {
   assert(exlen == dl1 && !memcmp(ex, d1, dl1));
   free(ex);
 
+  size_t edited_len = 0;
+  uint8_t *edited = fo_arc_replace(zip, p, &list, 0, (const uint8_t *)"new", 3, &edited_len);
+  fo_arc_list reread;
+  assert(edited && fo_arc_parse(edited, edited_len, "zip", &reread) == FO_ARC_OK);
+  assert(fo_arc_extract_entry(edited, edited_len, &reread, 0, 100, &ex, &exlen) == FO_ARC_OK);
+  assert(exlen == 3 && !memcmp(ex, "new", 3));
+  fo_arc_free(&reread); free(edited); free(ex);
+
   // Extract to temp dir and verify
   char dir[] = "/tmp/fo_arc_XXXXXX";
   assert(mkdtemp(dir));

@@ -471,6 +471,26 @@ static id fo_arc_cell(id me, SEL c, id t, id ip) {
   }
   return cell;
 }
+static void fo_member_edit(struct fo_blk *b, id act) {
+  (void)act;
+  if (FO.busy || FO.file.ro || (size_t)b->tag >= FO.arc_list.count) return;
+  id vc = (id)b->ctx;
+  FO.member = (size_t)b->tag + 1;
+  FO.tv = [vc view]; FO.root_vc = vc;
+  fo_draft_key();
+  [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
+  [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
+  [[vc navigationItem] setPrompt:[fo_str(FO.file.orig_path) lastPathComponent]];
+  [[vc navigationItem] setRightBarButtonItem:0];
+  fo_add_button(vc, L("Save", "保存"), (void *)fo_act_text_save, 0, 0);
+  [FO.original_text release]; FO.original_text = [[FO.tv text] copy];
+  id draft = fo_read_draft(0);
+  if (draft) { [FO.tv setText:draft]; [draft release]; }
+  [FO.tv setAutocorrectionType:1]; [FO.tv setSmartQuotesType:1]; [FO.tv setSmartDashesType:1];
+  [FO.tv setEditable:1];
+  [FO.tv becomeFirstResponder];
+}
+
 static void fo_arc_tap(id me, SEL c, id t, id ip) {
   (void)me; (void)c;
   [t deselectRowAtIndexPath:ip animated:1];
@@ -514,8 +534,17 @@ static void fo_arc_tap(id me, SEL c, id t, id ip) {
     id obj = [C(NSPropertyListSerialization) propertyListWithData:d options:0 format:&fmt error:&err];
     if (obj) content = [obj description];
   }
+  int editable = 0;
   if (!content && enc != FO_ENC_BIN) {
     content = [[[C(NSString) alloc] initWithBytes:buf + bom length:blen - (size_t)bom encoding:fo_ns_enc(enc)] autorelease];
+  }
+  if (content && enc != FO_ENC_BIN && !FO.file.ro && !FO.arc_list.owned_buf &&
+      FO.arc_raw_len <= 16 * FO_MB && (FO.arc_list.fmt == FO_ARC_ZIP || FO.arc_list.fmt == FO_ARC_IPA || FO.arc_list.fmt == FO_ARC_TAR)) {
+    FO.enc = enc; FO.bom_len = bom;
+    if (bom) memcpy(FO.bom, buf, (size_t)bom);
+    const char *u = [content UTF8String];
+    FO.nl_style = u ? fo_text_newline(u, strlen(u)) : FO_NL_LF;
+    editable = 1;
   }
   if (!content) {
     fo_buf hx; fo_buf_init(&hx, 128 * 1024);
@@ -530,6 +559,7 @@ static void fo_arc_tap(id me, SEL c, id t, id ip) {
   [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:13.0 weight:0]];
   [tv setText:content];
   [vc setView:tv]; [vc setTitle:[fo_str(e->path) lastPathComponent]];
+  if (editable) fo_add_button(vc, L("Edit", "编辑"), (void *)fo_member_edit, vc, row);
   [FO.nav pushViewController:vc animated:1];
 }
 
