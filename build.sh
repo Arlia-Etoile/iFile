@@ -50,3 +50,12 @@ build Files.m iDroidFiles
 build Permissions.m iDroidFilePerm
 build Open.m iDroidFileOpen
 build FileProvider.m iDroidFileProv
+
+# Run the arm64-only package decoder outside the arm64e Files process.
+W=$(mktemp -d)
+"$BIN/clang" -target arm64-apple-ios17.0 -O2 -ffreestanding -nostdlibinc -fno-stack-protector -Isrc -c src/OpenZstd.c -o "$W/helper.o"
+stub /usr/lib/libSystem.B.dylib "dyld_stub_binder, _malloc, _free, _read, _write, _dlopen, _dlsym" "$W/helper.tbd"
+"$BIN/ld64.lld" -arch arm64 -platform_version ios 17.0 17.0 -rpath /var/jb/usr/lib -adhoc_codesign "$W/helper.o" "$W/helper.tbd" -o build/iDroidFileZstd
+rm "$W/helper.o" "$W/helper.tbd"
+rmdir "$W"
+echo "build/iDroidFileZstd"
