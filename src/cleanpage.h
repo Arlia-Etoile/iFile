@@ -54,6 +54,7 @@ static void k_open(struct blk *b, id x) { dispatch_after_f(dispatch_time(0, 1000
 static id k_item(void) { static struct blk y; if (!y.run) fillBlk(&y, k_open, 0); return [C(UIAction) actionWithTitle:L("Clean Up…", "清理…") image:[C(UIImage) systemImageNamed:@"paintbrush"] identifier:0 handler:&y]; }
 static id k_mine(const char *f) { char p[1400]; return cl_real(f, p) && cl_allowed(p) ? cl_key(p) : 0; } // its name on the list, if it may be there
 static void k_flip(void *x) { char *f = x; id key = k_mine(f), m = 0; if (key && cl_has(cl_load(), key)) cl_set(key, 0); else if (!(m = k_add(f))) m = 0; if (m) say(L("Not Added", "没有添加"), m); }
-// Any menu with "New Folder" in it, such as the one behind the three dots, gets the page as well.
-static int k_new(id list) { for (unsigned long i = 0; i < cl_count(list); ++i) { id e = N(list, i); if ([e isKindOfClass:objc_getClass("UIMenu")] ? k_new([e children]) : [[[e image] description] containsString:@"folder.badge.plus"]) return 1; } return 0; }
-static int k_got(id list) { for (unsigned long i = 0; i < cl_count(list); ++i) { id e = N(list, i); if ([e isKindOfClass:objc_getClass("UIMenu")] ? k_got([e children]) : [[[e image] description] containsString:@"paintbrush"]) return 1; } return 0; }
+static int k_has(id list, id icon) { for (unsigned long i = 0; i < cl_count(list); ++i) { id e = N(list, i); if ([[[e image] description] containsString:icon] || ([e isKindOfClass:objc_getClass("UIMenu")] && k_has([e children], icon))) return 1; } return 0; }
+// Any folder/toolbar menu with "New Folder" (and not an item's context menu, which has Rename/Duplicate/Delete) gets the page as well.
+static int k_new(id list) { return k_has(list, @"folder.badge.plus") && !k_has(list, @"pencil") && !k_has(list, @"doc.on.doc") && !k_has(list, @"trash"); }
+static int k_got(id list) { return k_has(list, @"paintbrush"); }
