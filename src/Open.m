@@ -45,11 +45,20 @@ Ivar class_getInstanceVariable(Class, const char *);
 -(id)rootViewController; -(id)presentedViewController;
 -(void)presentViewController:(id)v animated:(BOOL)a completion:(void *)b;
 -(void)dismissViewControllerAnimated:(BOOL)a completion:(void *)b;
+-(void)setModalPresentationStyle:(long)s;
+-(void)setToolbarHidden:(BOOL)h animated:(BOOL)a;
+-(void)setToolbarItems:(id)items animated:(BOOL)a;
+-(id)popoverPresentationController; -(void)setSourceView:(id)v;
 -(id)initWithRootViewController:(id)v; -(void)setViewControllers:(id)a animated:(BOOL)an;
 -(void)pushViewController:(id)v animated:(BOOL)a; -(void)setModalInPresentation:(BOOL)b;
--(id)navigationItem; -(void)setTitle:(id)t; -(void)setPrompt:(id)t;
+-(id)navigationItem; -(void)setTitle:(id)t; -(void)setSubtitle:(id)s; -(void)setPrompt:(id)t;
+-(void)setStyle:(long)s; -(void)setTitleMenuProvider:(id)b;
 -(void)setLeftBarButtonItem:(id)b; -(BOOL)becomeFirstResponder; -(BOOL)resignFirstResponder; -(void)setRightBarButtonItems:(id)items; -(id)rightBarButtonItem; -(void)setRightBarButtonItem:(id)b;
--(id)initWithPrimaryAction:(id)a; -(id)initWithTitle:(id)t menu:(id)m;
+-(id)initWithPrimaryAction:(id)a; -(id)initWithTitle:(id)t menu:(id)m; -(id)initWithImage:(id)i menu:(id)m;
+-(id)flexibleSpaceItem;
+-(id)generalPasteboard; -(void)setString:(id)s;
+-(id)dateWithTimeIntervalSince1970:(double)t;
+-(id)localizedStringFromDate:(id)d dateStyle:(long)ds timeStyle:(long)ts;
 -(id)view; -(void)setView:(id)v; -(void)addSubview:(id)v; -(void)removeFromSuperview; -(void)setAutoresizingMask:(unsigned long)m;
 -(id)systemBackgroundColor; -(id)labelColor; -(id)secondaryLabelColor; -(void)setBackgroundColor:(id)c; -(void)setTextColor:(id)c;
 -(id)monospacedSystemFontOfSize:(double)s weight:(double)w; -(id)preferredFontForTextStyle:(id)t; -(double)pointSize; -(id)systemFontOfSize:(double)s weight:(double)w;
@@ -121,7 +130,8 @@ static void fo_open_dispatch_main(void *x) {
     fo_set_busy(0);
     [FO.tv setEditable:0];
     [FO.tv setText:fo_inspect_err(d->rc, d->path)];
-    [[FO.root_vc navigationItem] setPrompt:L("Cannot Open", "无法打开")];
+    fo_style_nav(FO.root_vc, [fo_str(d->path) lastPathComponent], L("Cannot Open", "无法打开"), 1, 0);
+    fo_set_toolbar(FO.root_vc, 0);
     free(d);
     return;
   }
@@ -135,27 +145,14 @@ static void fo_open_dispatch_main(void *x) {
     fo_set_busy(0);
     [FO.tv setEditable:0];
     [FO.tv setText:L("Empty file (0 bytes).", "空文件（0 字节）。")];
-    [[FO.root_vc navigationItem] setPrompt:L("0 bytes", "0 字节")];
+    fo_style_nav(FO.root_vc, [fo_str(FO.file.orig_path) lastPathComponent], L("0 bytes", "0 字节"), 1, 0);
+    fo_set_toolbar(FO.root_vc, 0);
     free(d);
     return;
   }
 
   free(d);
-  switch (k) {
-    case FO_PLIST:   fo_open_plist_vc(); break;
-    case FO_HEX:     fo_load_hex_page(0); break;
-    case FO_SQLITE:  fo_open_sqlite_vc(); break;
-    case FO_ARCHIVE:
-    case FO_PKG:     fo_open_archive_vc(); break;
-    case FO_MACHO:   fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_macho_bg); break;
-    case FO_FONT:    fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_font_bg); break;
-    case FO_LOG:     fo_load_text_chunk(FO.file.st.size > 2 * FO_MB ? fo_tail_offset(FO.file.st.size, 65536) : 0, 0); break;
-    case FO_MD:
-    case FO_JSON:
-    case FO_XML:
-    case FO_TEXT:
-    default:         fo_load_text_chunk(0, 0); break;
-  }
+  fo_dispatch_kind(k);
 }
 
 static void fo_open_bg(void *x) {
@@ -195,10 +192,12 @@ static void fo_present_viewer(const char *path, int kind) {
   [tv setSmartDashesType:1];
   [tv setAdjustsFontForContentSizeCategory:1];
   [vc setView:tv];
-  [vc setTitle:[fo_str(path) lastPathComponent]];
-  [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
+  fo_style_nav(vc, [fo_str(path) lastPathComponent], 0, 1, 0);
+  fo_set_toolbar(vc, 0);
 
   id nav = [[C(UINavigationController) alloc] initWithRootViewController:vc];
+  [nav setModalPresentationStyle:0]; // full-screen Preview style
+  [nav setToolbarHidden:0 animated:0];
   [nav setModalInPresentation:1]; // swipe-down cannot silently lose unsaved edits
   FO.nav = nav;
   FO.root_vc = vc;

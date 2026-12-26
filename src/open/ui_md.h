@@ -11,7 +11,7 @@ static void md_source(struct fo_blk *b, id act) {
   [FO.tv setText:FO.raw_text];
   [FO.tv setTextColor:[C(UIColor) labelColor]];
   [FO.tv setEditable:FO.original_text != 0];
-  [FO.tv setTextContainerInset:(fo_inset){12,8,24,8}];
+  [FO.tv setTextContainerInset:(fo_inset){12,10,72,10}];
   fo_text_apply_layout();
   md_buttons();
   if (md_cursor.location <= [FO.raw_text length] && md_cursor.length <= [FO.raw_text length]-md_cursor.location) {
@@ -47,39 +47,52 @@ static void md_insert(struct fo_blk *b, id act) {
   [FO.tv setSelectedRange:(fo_range){sel.location + [left length], [inner length]}];
   [FO.tv becomeFirstResponder];
 }
-static id md_button(id title, id icon, void *fn) {
-  return [[[C(UIBarButtonItem) alloc] initWithPrimaryAction:fo_tool_act(title, icon, fn, 0, 0)] autorelease];
-}
 static void md_save_preview(struct fo_blk *b, id act) {
   if (FO.busy || !FO.raw_text || !FO.original_text) return;
   md_source(b, act);
   fo_act_text_save(b, act);
 }
 static void md_buttons(void) {
-  id nav = [FO.root_vc navigationItem];
-  id buttons = [C(NSMutableArray) array], menu = [C(NSMutableArray) array];
+  id title = [fo_str(FO.file.orig_path) lastPathComponent];
+  id left = [C(NSMutableArray) array], more = [C(NSMutableArray) array];
+  id sub = 0;
   if (FO.pretty_on) {
     if (fo_is_dirty_now() && FO.original_text) {
-      id save = fo_tool_act(L("Save","保存"), @"square.and.arrow.down", (void *)md_save_preview, 0, 1);
-      [buttons addObject:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:save] autorelease]];
+      sub = L("Unsaved", "未保存");
+      [more addObject:fo_tool_act(L("Save", "保存"), @"square.and.arrow.down", (void *)md_save_preview, 0, 1)];
+      [left addObject:fo_bar_btn(L("Save", "保存"), @"square.and.arrow.down", (void *)md_save_preview, 0, 1)];
+    } else if (FO.file.ro != FO_RO_NONE) {
+      sub = fo_ro_label(FO.file.ro);
     }
-    [buttons addObject:md_button(FO.original_text ? L("Edit","编辑") : L("Source","源码"), 0, (void *)md_source)];
-    [nav setPrompt:fo_is_dirty_now() ? L("Markdown · Unsaved","Markdown · 未保存") : L("Markdown · Preview","Markdown · 预览")];
+    [left addObject:fo_bar_btn(FO.original_text ? L("Edit", "编辑") : L("Source", "源码"),
+                               FO.original_text ? @"pencil" : @"doc.text", (void *)md_source, 0, 0)];
+    [more addObject:fo_tool_act(FO.original_text ? L("Edit Source", "编辑源码") : L("View Source", "查看源码"),
+                                FO.original_text ? @"pencil" : @"doc.text", (void *)md_source, 0, 0)];
+    [more addObject:fo_tool_act(L("Find", "查找"), @"magnifyingglass", (void *)fo_act_find, 0, 0)];
+    [more addObject:fo_tool_act(L("Font Size", "字号"), @"textformat.size", (void *)fo_act_font, 0, 0)];
+    if (!FO.member) [more addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
   } else {
+    sub = FO.original_text ? (fo_is_dirty_now() ? L("Source · Unsaved", "源码 · 未保存") : L("Source", "源码")) : fo_ro_label(FO.file.ro);
     if (FO.original_text) {
-      [buttons addObject:md_button(L("Save","保存"), @"square.and.arrow.down", (void *)fo_act_text_save)];
+      [more addObject:fo_tool_act(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0)];
+      [more addObject:fo_tool_act(L("Hide Keyboard", "收起键盘"), @"keyboard.chevron.compact.down", (void *)fo_text_hide_kb, 0, 0)];
+      id fmt = [C(NSMutableArray) array];
       id titles[] = {L("Heading","标题"),L("Bold","粗体"),L("Italic","斜体"),L("Task","待办"),L("Quote","引用"),L("Code Block","代码块"),L("Link","链接"),L("List","列表")};
       id icons[] = {@"textformat.size",@"bold",@"italic",@"checklist",@"text.quote",@"chevron.left.forwardslash.chevron.right",@"link",@"list.bullet"};
-      for (int i=0;i<8;i++) [menu addObject:fo_tool_act(titles[i],icons[i],(void *)md_insert,0,i+1)];
+      for (int i=0;i<8;i++) [fmt addObject:fo_tool_act(titles[i],icons[i],(void *)md_insert,0,i+1)];
+      [left addObject:fo_bar_menu_btn(@"textformat", fmt)];
+      [left addObject:fo_bar_btn(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0)];
     }
-    [buttons addObject:md_button(L("Preview","预览"), @"eye", (void *)md_preview)];
-    [nav setPrompt:FO.original_text ? L("Markdown · Source","Markdown · 源码") : fo_ro_label(FO.file.ro)];
+    [left addObject:fo_bar_btn(L("Preview", "预览"), @"eye", (void *)md_preview, 0, 0)];
+    [more addObject:fo_tool_act(L("Preview", "预览"), @"eye", (void *)md_preview, 0, 0)];
+    [more addObject:fo_tool_act(L("Find", "查找"), @"magnifyingglass", (void *)fo_act_find, 0, 0)];
+    [more addObject:fo_tool_act(L("Go to Line", "跳转行"), @"arrow.down.to.line", (void *)fo_act_goto_line, 0, 0)];
+    [more addObject:fo_tool_act(L("Toggle Wrap", "切换自动换行"), @"arrow.turn.down.left", (void *)fo_act_wrap, 0, 0)];
+    [more addObject:fo_tool_act(L("Font Size", "字号"), @"textformat.size", (void *)fo_act_font, 0, 0)];
+    if (!FO.member) [more addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
   }
-  [menu addObject:fo_tool_act(L("Find","查找"),@"magnifyingglass",(void *)fo_act_find,0,0)];
-  if (!FO.pretty_on) [menu addObject:fo_tool_act(L("Go to Line","跳转行"),@"arrow.down.to.line",(void *)fo_act_goto_line,0,0)];
-  id m = [C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:menu];
-  [buttons addObject:[[[C(UIBarButtonItem) alloc] initWithTitle:FO.pretty_on ? @"⋯" : @"Aa" menu:m] autorelease]];
-  [nav setRightBarButtonItems:buttons];
+  fo_style_nav(FO.root_vc, title, sub, 1, more);
+  fo_set_toolbar(FO.root_vc, left);
 }
 
 static id md_style(unsigned k) {
@@ -121,7 +134,7 @@ static void md_done(void *x) {
     [FO.raw_text release]; FO.raw_text = [j->source retain];
     FO.pretty_on = 1;
     [FO.tv setEditable:0];
-    [FO.tv setTextContainerInset:(fo_inset){16,14,32,14}];
+    [FO.tv setTextContainerInset:(fo_inset){16,14,72,14}];
     [FO.tv setAttributedText:result];
     [result release];
     [FO.tv scrollRangeToVisible:(fo_range){0,0}];
@@ -129,7 +142,7 @@ static void md_done(void *x) {
   } else if (FO.open && FO.tv) {
     [FO.tv setEditable:FO.original_text != 0];
     md_buttons();
-    [[FO.root_vc navigationItem] setPrompt:L("Preview limit · Source","超出预览上限 · 源码")];
+    [[FO.root_vc navigationItem] setSubtitle:L("Preview limit · Source","超出预览上限 · 源码")];
   }
   [j->source release]; fo_md_free(&j->doc); free(j);
 }

@@ -32,8 +32,8 @@ static inline id fo_call_blk1(id blk, id arg) {
   return ((id (*)(id, id))p)(blk, arg);
 }
 
-// Ring pool of global-style blocks for UI actions and alerts (never frees while modal is alive).
-#define FO_BLK_POOL 512
+// Ring pool of global-style blocks for UI actions and alerts (never frees while viewer is alive).
+#define FO_BLK_POOL 1024
 static struct fo_blk fo_bpool[FO_BLK_POOL];
 static unsigned fo_bidx;
 

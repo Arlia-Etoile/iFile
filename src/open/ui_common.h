@@ -161,6 +161,13 @@ static void fo_present_viewer(const char *path, int kind);
 static void fo_open_plist_vc(void);
 static void fo_open_sqlite_vc(void);
 static void fo_open_archive_vc(void);
+static void fo_load_text_chunk(int64_t off, int enc_hint);
+static void fo_load_hex_page(uint64_t off);
+static void fo_load_macho_bg(void *x);
+static void fo_load_font_bg(void *x);
+static void fo_switch_viewer(fo_kind k);
+static void fo_refresh_text_chrome(void);
+static void md_buttons(void);
 
 static int fo_is_dirty_now(void) {
   if (FO.dirty) return 1;
@@ -236,10 +243,8 @@ static void fo_save_draft_if_dirty(void) {
   close(dir);
 }
 
-static void fo_session_reset(void) {
+static void fo_reset_viewer_state(void) {
   FO.arc_cancel = 1;
-  FO.draft[0] = 0;
-  fo_file_close(&FO.file);
   [FO.original_text release]; FO.original_text = 0;
   [FO.raw_text release]; FO.raw_text = 0;
   [FO.pl_root release]; FO.pl_root = 0;
@@ -249,10 +254,17 @@ static void fo_session_reset(void) {
   FO.member = 0; free(FO.arc_raw); FO.arc_raw = 0; FO.arc_raw_len = 0;
   free(FO.macho_ent); FO.macho_ent = 0;
   free(FO.pend_data); FO.pend_data = 0; FO.pend_len = 0;
+  FO.dirty = 0; FO.pretty_on = 0;
+}
+
+static void fo_session_reset(void) {
+  fo_reset_viewer_state();
+  FO.draft[0] = 0;
+  fo_file_close(&FO.file);
   [FO.spin release]; FO.spin = 0;
   [FO.nav release]; FO.nav = 0;
   FO.root_vc = 0; FO.tv = 0;
-  FO.open = 0; FO.busy = 0; FO.dirty = 0; FO.pretty_on = 0;
+  FO.open = 0; FO.busy = 0;
 }
 
 static void fo_do_close(void *ctx) {
@@ -276,8 +288,177 @@ static void fo_close_tapped(struct fo_blk *b, id act) {
 }
 
 static id fo_close_btn(void) {
-  id a = [C(UIAction) actionWithTitle:L("Close", "关闭") image:[C(UIImage) systemImageNamed:@"xmark"] identifier:0 handler:(id)fo_blk_make((void *)fo_close_tapped, 0, 0)];
+  id a = [C(UIAction) actionWithTitle:L("Back", "返回") image:[C(UIImage) systemImageNamed:@"chevron.left"] identifier:0 handler:(id)fo_blk_make((void *)fo_close_tapped, 0, 0)];
   return [[[C(UIBarButtonItem) alloc] initWithPrimaryAction:a] autorelease];
+}
+
+static id fo_tool_act(id title, id icon, void *fn, void *ctx, long tag) {
+  return [C(UIAction) actionWithTitle:title image:icon ? [C(UIImage) systemImageNamed:icon] : 0 identifier:0 handler:(id)fo_blk_make(fn, ctx, tag)];
+}
+
+static id fo_bar_btn(id title, id icon, void *fn, void *ctx, long tag) {
+  return [[[C(UIBarButtonItem) alloc] initWithPrimaryAction:fo_tool_act(title, icon, fn, ctx, tag)] autorelease];
+}
+
+static id fo_bar_menu_btn(id icon, id children) {
+  id m = [C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:children];
+  return [[[C(UIBarButtonItem) alloc] initWithImage:[C(UIImage) systemImageNamed:icon] menu:m] autorelease];
+}
+
+static void fo_act_share(struct fo_blk *b, id act) {
+  (void)b; (void)act;
+  const char *p = FO.file.real_path[0] ? FO.file.real_path : FO.file.orig_path;
+  if (!p || !p[0]) return;
+  id u = [C(NSURL) fileURLWithPath:fo_str(p)];
+  if (!u) return;
+  id avc = [[[C(UIActivityViewController) alloc] initWithActivityItems:[C(NSArray) arrayWithObject:u] applicationActivities:0] autorelease];
+  id pop = [avc popoverPresentationController];
+  if (pop && FO.root_vc) [pop setSourceView:[FO.root_vc view]];
+  [fo_top_vc() presentViewController:avc animated:1 completion:0];
+}
+
+static void fo_act_copy_path(struct fo_blk *b, id act) {
+  (void)b; (void)act;
+  const char *p = FO.file.orig_path[0] ? FO.file.orig_path : FO.file.real_path;
+  if (!p || !p[0]) return;
+  [[C(UIPasteboard) generalPasteboard] setString:fo_str(p)];
+  fo_say(L("Path Copied", "已复制路径"), fo_str(p));
+}
+
+static void fo_fmt_mode(unsigned short m, char out[10]) {
+  static const char bits[9] = "rwxrwxrwx";
+  for (int i = 0; i < 9; ++i) out[i] = (m & (1u << (8 - i))) ? bits[i] : '-';
+  out[9] = 0;
+}
+
+static const char *fo_viewer_name(fo_kind k) {
+  if (fo_zh) {
+    switch (k) {
+      case FO_MD:      return "Markdown";
+      case FO_TEXT:    return "文本";
+      case FO_PLIST:   return "属性列表";
+      case FO_HEX:     return "十六进制";
+      case FO_SQLITE:  return "SQLite 数据库";
+      case FO_JSON:    return "JSON";
+      case FO_XML:     return "XML";
+      case FO_LOG:     return "日志";
+      case FO_ARCHIVE: return "压缩包";
+      case FO_PKG:     return "安装包";
+      case FO_MACHO:   return "Mach-O 二进制";
+      case FO_FONT:    return "字体预览";
+      default:         return "文件";
+    }
+  }
+  switch (k) {
+    case FO_MD:      return "Markdown";
+    case FO_TEXT:    return "Text";
+    case FO_PLIST:   return "Property List";
+    case FO_HEX:     return "Hex";
+    case FO_SQLITE:  return "SQLite";
+    case FO_JSON:    return "JSON";
+    case FO_XML:     return "XML";
+    case FO_LOG:     return "Log";
+    case FO_ARCHIVE: return "Archive";
+    case FO_PKG:     return "Package";
+    case FO_MACHO:   return "Mach-O";
+    case FO_FONT:    return "Font";
+    default:         return "File";
+  }
+}
+
+static void fo_act_file_info(struct fo_blk *b, id act) {
+  (void)b; (void)act;
+  if (FO.file.fd < 0 && !FO.file.orig_path[0]) {
+    fo_say(L("File Info", "文件信息"), L("Loading file details…", "正在加载文件信息…"));
+    return;
+  }
+  char perms[10]; fo_fmt_mode(FO.file.st.mode, perms);
+  id sz = [C(NSByteCountFormatter) stringFromByteCount:FO.file.st.size countStyle:0];
+  id dt = [C(NSDate) dateWithTimeIntervalSince1970:(double)FO.file.st.t[2]];
+  id mtime = dt ? [C(NSDateFormatter) localizedStringFromDate:dt dateStyle:2 timeStyle:2] : @"";
+  const char *ro = FO.file.ro == FO_RO_PROTECTED ? (fo_zh ? "只读（受保护路径）" : "Read only (protected path)")
+                 : FO.file.ro == FO_RO_PERM ? (fo_zh ? "只读（无写入权限）" : "Read only (no write permission)")
+                 : FO.file.ro == FO_RO_BIG ? (fo_zh ? "只读（超过 32 MB）" : "Read only (> 32 MB)")
+                 : (fo_zh ? "可编辑（保存前自动备份）" : "Editable (backs up before saving)");
+  char buf[2400];
+  int n = snprintf(buf, sizeof buf,
+                   fo_zh ? "类型：%s\n大小：%s（%lld 字节）\n权限：%04o (%s)\n属主：%u:%u · 硬链接：%u\n修改时间：%s\n状态：%s\n路径：%s"
+                         : "Viewer: %s\nSize: %s (%lld bytes)\nMode: %04o (%s)\nOwner: %u:%u · Links: %u\nModified: %s\nStatus: %s\nPath: %s",
+                   fo_viewer_name(FO.kind), sz ? [sz UTF8String] : "0 B", FO.file.st.size,
+                   (unsigned)(FO.file.st.mode & 07777u), perms,
+                   FO.file.st.uid, FO.file.st.gid, (unsigned)FO.file.st.nlink,
+                   mtime ? [mtime UTF8String] : "", ro,
+                   FO.file.orig_path[0] ? FO.file.orig_path : FO.file.real_path);
+  if (n > 0 && (size_t)n < sizeof buf && FO.file.real_path[0] && strcmp(FO.file.orig_path, FO.file.real_path))
+    snprintf(buf + n, sizeof buf - (size_t)n, fo_zh ? "\n真实路径：%s" : "\nReal Path: %s", FO.file.real_path);
+  fo_say([fo_str(FO.file.orig_path) lastPathComponent], fo_str(buf));
+}
+
+static void fo_switch_viewer_act(struct fo_blk *b, id act) {
+  (void)act;
+  fo_switch_viewer((fo_kind)b->tag);
+}
+
+static id fo_title_menu(struct fo_blk *b, id sug) {
+  (void)b; (void)sug;
+  id items = [C(NSMutableArray) array];
+  char hdr[160];
+  if (FO.file.fd >= 0) {
+    id sz = [C(NSByteCountFormatter) stringFromByteCount:FO.file.st.size countStyle:0];
+    snprintf(hdr, sizeof hdr, "%s · %s%s", fo_viewer_name(FO.kind), sz ? [sz UTF8String] : "",
+             FO.file.ro != FO_RO_NONE ? (fo_zh ? " · 只读" : " · Read Only") : "");
+  } else {
+    snprintf(hdr, sizeof hdr, "%s", fo_zh ? "正在加载…" : "Loading…");
+  }
+  if (FO.file.fd >= 0 && !FO.member) {
+    id sw = [C(NSMutableArray) array];
+    static const fo_kind kinds[] = { FO_TEXT, FO_MD, FO_PLIST, FO_HEX, FO_SQLITE, FO_ARCHIVE, FO_MACHO, FO_FONT };
+    static const char *const icons[] = { "doc.text", "text.book.closed", "list.bullet.indent", "number.square", "cylinder.split.1x2", "doc.zipper", "cpu", "textformat" };
+    for (unsigned i = 0; i < sizeof kinds / sizeof *kinds; ++i) {
+      if (kinds[i] == FO.kind) continue;
+      [sw addObject:fo_tool_act(fo_str(fo_viewer_name(kinds[i])), fo_str(icons[i]), (void *)fo_switch_viewer_act, 0, (long)kinds[i])];
+    }
+    [items addObject:[C(UIMenu) menuWithTitle:L("Open As…", "切换查看方式") image:[C(UIImage) systemImageNamed:@"doc.viewfinder"] identifier:0 options:0 children:sw]];
+  }
+  [items addObject:fo_tool_act(L("File Info", "文件信息"), @"info.circle", (void *)fo_act_file_info, 0, 0)];
+  [items addObject:fo_tool_act(L("Copy Path", "复制路径"), @"doc.on.doc", (void *)fo_act_copy_path, 0, 0)];
+  [items addObject:fo_tool_act(L("Share…", "共享…"), @"square.and.arrow.up", (void *)fo_act_share, 0, 0)];
+  return [C(UIMenu) menuWithTitle:fo_str(hdr) image:0 identifier:0 options:0 children:items];
+}
+
+// Unified Preview-app style navigation bar: circular Back, left-aligned title with dropdown, circular `...` more menu.
+static void fo_style_nav(id vc, id title, id subtitle, int is_root, id more_items) {
+  if (!vc) return;
+  [vc setTitle:title];
+  id nav = [vc navigationItem];
+  [nav setStyle:2]; // UINavigationItemStyleEditor: left-aligned title + dropdown chevron
+  [nav setPrompt:0];
+  [nav setSubtitle:subtitle];
+  if (is_root) {
+    [nav setLeftBarButtonItem:fo_close_btn()];
+    [nav setTitleMenuProvider:(id)fo_blk_make((void *)fo_title_menu, 0, 0)];
+  }
+  id all = [C(NSMutableArray) array];
+  if (more_items && [more_items count]) {
+    for (unsigned long i = 0; i < [more_items count]; ++i) [all addObject:N(more_items, i)];
+  }
+  [all addObject:fo_tool_act(L("File Info", "文件信息"), @"info.circle", (void *)fo_act_file_info, 0, 0)];
+  [all addObject:fo_tool_act(L("Copy Path", "复制路径"), @"doc.on.doc", (void *)fo_act_copy_path, 0, 0)];
+  [nav setRightBarButtonItems:0];
+  [nav setRightBarButtonItem:fo_bar_menu_btn(@"ellipsis", all)];
+}
+
+// Unified Preview-app style floating glass bottom toolbar: contextual left pill + flexible space + Info & Share right pill.
+static void fo_set_toolbar(id vc, id left_items) {
+  if (!vc) return;
+  id tb = [C(NSMutableArray) array];
+  if (left_items && [left_items count]) {
+    for (unsigned long i = 0; i < [left_items count]; ++i) [tb addObject:N(left_items, i)];
+  }
+  [tb addObject:[C(UIBarButtonItem) flexibleSpaceItem]];
+  [tb addObject:fo_bar_btn(L("File Info", "文件信息"), @"info.circle", (void *)fo_act_file_info, 0, 0)];
+  [tb addObject:fo_bar_btn(L("Share", "共享"), @"square.and.arrow.up", (void *)fo_act_share, 0, 0)];
+  [vc setToolbarItems:tb animated:0];
 }
 
 static void fo_set_busy(int b) {
@@ -285,6 +466,50 @@ static void fo_set_busy(int b) {
   if (!FO.tv || !FO.spin) return;
   if (b) { [FO.tv addSubview:FO.spin]; [FO.spin startAnimating]; }
   else [FO.spin removeFromSuperview];
+}
+
+static void fo_dispatch_kind(fo_kind k) {
+  switch (k) {
+    case FO_PLIST:   fo_open_plist_vc(); break;
+    case FO_HEX:     fo_load_hex_page(0); break;
+    case FO_SQLITE:  fo_open_sqlite_vc(); break;
+    case FO_ARCHIVE:
+    case FO_PKG:     fo_open_archive_vc(); break;
+    case FO_MACHO:   fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_macho_bg); break;
+    case FO_FONT:    fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_font_bg); break;
+    case FO_LOG:     fo_load_text_chunk(FO.file.st.size > 2 * FO_MB ? fo_tail_offset(FO.file.st.size, 65536) : 0, 0); break;
+    case FO_MD:
+    case FO_JSON:
+    case FO_XML:
+    case FO_TEXT:
+    default:         fo_load_text_chunk(0, 0); break;
+  }
+}
+
+static void fo_switch_viewer(fo_kind k) {
+  if (FO.busy || FO.file.fd < 0) return;
+  if (fo_is_dirty_now()) {
+    fo_say(L("Unsaved Changes", "有未保存的修改"), L("Save or discard changes before switching viewers.", "切换查看方式前请先保存或放弃修改。"));
+    return;
+  }
+  fo_reset_viewer_state();
+  id vc = [[[C(UIViewController) alloc] init] autorelease];
+  id tv = [[[C(UITextView) alloc] init] autorelease];
+  [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
+  [tv setTextColor:[C(UIColor) labelColor]];
+  [tv setEditable:0];
+  [tv setAutocorrectionType:1];
+  [tv setSmartQuotesType:1];
+  [tv setSmartDashesType:1];
+  [tv setAdjustsFontForContentSizeCategory:1];
+  [vc setView:tv];
+  fo_style_nav(vc, [fo_str(FO.file.orig_path) lastPathComponent], 0, 1, 0);
+  fo_set_toolbar(vc, 0);
+  [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
+  FO.root_vc = vc; FO.tv = tv;
+  FO.kind = k;
+  fo_draft_key();
+  fo_dispatch_kind(k);
 }
 
 // --- Common save result handler with hard-link / metadata-failure confirmation ---
@@ -335,7 +560,10 @@ static void fo_save_done_main(void *x) {
       fo_open_sqlite_vc();
       return;
     }
-    if (!FO.pend_is_patch) [[FO.root_vc navigationItem] setPrompt:L("Saved", "已保存")];
+    if (!FO.pend_is_patch) {
+      if (FO.kind == FO_MD) md_buttons();
+      else [[FO.root_vc navigationItem] setSubtitle:L("Saved", "已保存")];
+    }
     if (FO.pend_is_patch) fo_load_hex_page(FO.pend_off & ~7ULL);
     fo_say(L("Saved", "已保存"), L("Saved. The previous version was backed up.", "已保存，上一版本已备份。"));
     return;
@@ -488,6 +716,7 @@ static void fo_act_pretty(struct fo_blk *b, id act) {
     FO.pretty_on = 0;
     if (FO.raw_text) [FO.tv setText:FO.raw_text];
     [FO.tv setEditable:FO.original_text != 0];
+    fo_refresh_text_chrome();
     return;
   }
   id cur = [FO.tv text];
@@ -507,6 +736,7 @@ static void fo_act_pretty(struct fo_blk *b, id act) {
   [FO.tv setEditable:0]; // formatting is view-only and never auto-writes back!
   [FO.tv setText:fo_str(out.data)];
   fo_buf_free(&out);
+  fo_refresh_text_chrome();
 }
 static void fo_act_text_save(struct fo_blk *b, id act) {
   (void)b; (void)act;
@@ -552,53 +782,80 @@ static void fo_act_text_page(struct fo_blk *b, id act) {
 }
 static void fo_act_switch_hex(struct fo_blk *b, id act) {
   (void)b; (void)act;
-  if (fo_is_dirty_now()) { fo_say(L("Unsaved Changes", "有未保存的修改"), L("Save before switching to hex.", "切换十六进制前请先保存。")); return; }
-  if (FO.busy) return;
-  if (!FO.tv) {
-    id vc = [[[C(UIViewController) alloc] init] autorelease];
-    id tv = [[[C(UITextView) alloc] init] autorelease];
-    [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
-    [tv setEditable:0]; [vc setView:tv];
-    [vc setTitle:[fo_str(FO.file.orig_path) lastPathComponent]];
-    [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
-    [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
-    FO.root_vc = vc; FO.tv = tv;
-  }
-  FO.kind = FO_HEX;
-  fo_load_hex_page(0);
+  fo_switch_viewer(FO_HEX);
 }
 
-static id fo_tool_act(id title, id icon, void *fn, void *ctx, long tag) {
-  return [C(UIAction) actionWithTitle:title image:icon ? [C(UIImage) systemImageNamed:icon] : 0 identifier:0 handler:(id)fo_blk_make(fn, ctx, tag)];
+static void fo_text_hide_kb(struct fo_blk *b, id act) {
+  (void)b; (void)act;
+  if (FO.tv) [FO.tv resignFirstResponder];
 }
 
-static void fo_add_button(id vc, id title, void *fn, void *ctx, long tag) {
-  id nav = [vc navigationItem], list = [C(NSMutableArray) array];
-  id action = [C(UIAction) actionWithTitle:title image:0 identifier:0 handler:(id)fo_blk_make(fn, ctx, tag)];
-  [list addObject:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:action] autorelease]];
-  id other = [nav rightBarButtonItem];
-  if (other) [list addObject:other];
-  [nav setRightBarButtonItems:list];
-}
 static void fo_text_edit(struct fo_blk *b, id act) {
   (void)b; (void)act;
   if (FO.busy || !FO.original_text) return;
   if (FO.pretty_on) {
     FO.pretty_on = 0;
+    if (FO.raw_text) [FO.tv setText:FO.raw_text];
     [FO.tv setEditable:1];
+    fo_refresh_text_chrome();
   }
   [FO.tv becomeFirstResponder];
 }
-static void fo_text_buttons(void) {
-  id nav = [FO.root_vc navigationItem];
-  id tools = [nav rightBarButtonItem];
-  id buttons = [C(NSMutableArray) array];
-  id save = fo_tool_act(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0);
-  id edit = fo_tool_act(L("Edit", "编辑"), @"pencil", (void *)fo_text_edit, 0, 0);
-  [buttons addObject:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:save] autorelease]];
-  [buttons addObject:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:edit] autorelease]];
-  if (tools) [buttons addObject:tools];
-  [nav setRightBarButtonItems:buttons];
+
+static void fo_refresh_text_chrome(void) {
+  if (!FO.root_vc) return;
+  int editable = FO.original_text != 0;
+  id sub = 0;
+  char pr[160];
+  if (FO.text_big) {
+    snprintf(pr, sizeof pr, fo_zh ? "分段只读 · %lld / %lld B" : "Chunked · %lld / %lld B", (long long)FO.text_off, FO.file.st.size);
+    sub = fo_str(pr);
+  } else if (FO.pretty_on) {
+    sub = L("Formatted · View only", "格式化预览 · 只读");
+  } else if (FO.file.ro != FO_RO_NONE) {
+    sub = fo_ro_label(FO.file.ro);
+  }
+
+  id more = [C(NSMutableArray) array];
+  if (editable && !FO.pretty_on) {
+    [more addObject:fo_tool_act(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0)];
+    [more addObject:fo_tool_act(L("Hide Keyboard", "收起键盘"), @"keyboard.chevron.compact.down", (void *)fo_text_hide_kb, 0, 0)];
+  }
+  [more addObject:fo_tool_act(L("Find", "查找"), @"magnifyingglass", (void *)fo_act_find, 0, 0)];
+  [more addObject:fo_tool_act(L("Go to Line", "跳转行"), @"arrow.down.to.line", (void *)fo_act_goto_line, 0, 0)];
+  if (!FO.text_big && (FO.kind == FO_JSON || FO.kind == FO_XML || FO.kind == FO_TEXT))
+    [more addObject:fo_tool_act(FO.pretty_on ? L("Raw Text", "原始文本") : L("Pretty Format", "格式化查看"), @"text.alignleft", (void *)fo_act_pretty, 0, 0)];
+  if (FO.text_big) {
+    if (FO.text_off > 0) {
+      [more addObject:fo_tool_act(L("First Chunk", "首页"), @"backward.end", (void *)fo_act_text_page, 0, 0)];
+      [more addObject:fo_tool_act(L("Previous Chunk", "上一段"), @"chevron.left", (void *)fo_act_text_page, 0, 1)];
+    }
+    if (FO.text_off + (int64_t)FO.text_used < FO.file.st.size) {
+      [more addObject:fo_tool_act(L("Next Chunk", "下一段"), @"chevron.right", (void *)fo_act_text_page, 0, 2)];
+      [more addObject:fo_tool_act(L("Tail (End)", "末尾"), @"forward.end", (void *)fo_act_text_page, 0, 3)];
+    }
+  }
+  [more addObject:fo_tool_act(L("Toggle Wrap", "切换自动换行"), @"arrow.turn.down.left", (void *)fo_act_wrap, 0, 0)];
+  [more addObject:fo_tool_act(L("Font Size", "字号"), @"textformat.size", (void *)fo_act_font, 0, 0)];
+  if (!FO.member) [more addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+  fo_style_nav(FO.root_vc, [fo_str(FO.file.orig_path) lastPathComponent], sub, 1, more);
+
+  id left = [C(NSMutableArray) array];
+  if (editable) {
+    [left addObject:fo_bar_btn(L("Edit", "编辑"), @"pencil", (void *)fo_text_edit, 0, 0)];
+    if (!FO.pretty_on)
+      [left addObject:fo_bar_btn(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0)];
+  }
+  if (!FO.text_big && (FO.kind == FO_JSON || FO.kind == FO_XML)) {
+    [left addObject:fo_bar_btn(FO.pretty_on ? L("Raw", "原始") : L("Format", "格式化"), @"text.alignleft", (void *)fo_act_pretty, 0, 0)];
+  } else if (FO.text_big) {
+    if (FO.text_off > 0) [left addObject:fo_bar_btn(L("Prev", "上一段"), @"chevron.left", (void *)fo_act_text_page, 0, 1)];
+    if (FO.text_off + (int64_t)FO.text_used < FO.file.st.size) [left addObject:fo_bar_btn(L("Next", "下一段"), @"chevron.right", (void *)fo_act_text_page, 0, 2)];
+    [left addObject:fo_bar_btn(L("Find", "查找"), @"magnifyingglass", (void *)fo_act_find, 0, 0)];
+  } else if (!editable) {
+    [left addObject:fo_bar_btn(L("Find", "查找"), @"magnifyingglass", (void *)fo_act_find, 0, 0)];
+  }
+  fo_set_toolbar(FO.root_vc, left);
 }
 
 #include "ui_md.h"
@@ -619,7 +876,10 @@ static void fo_text_done_main(void *x) {
     [FO.tv setText:L("Cannot decode as text. Switch to Hex Editor.", "无法按文本解码，请改用十六进制查看。")];
     id a = [C(NSMutableArray) array];
     [a addObject:fo_tool_act(L("Open in Hex", "改用十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
-    [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
+    fo_style_nav(FO.root_vc, [fo_str(FO.file.orig_path) lastPathComponent], L("Binary", "二进制"), 1, a);
+    id left = [C(NSMutableArray) array];
+    [left addObject:fo_bar_btn(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+    fo_set_toolbar(FO.root_vc, left);
     [r->text release]; free(r);
     return;
   }
@@ -628,6 +888,7 @@ static void fo_text_done_main(void *x) {
   FO.pretty_on = 0;
   [FO.original_text release]; FO.original_text = r->editable ? [r->text copy] : 0;
   [FO.tv setEditable:r->editable];
+  [FO.tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
   [FO.tv setText:r->draft ? r->draft : r->text];
   int recovered = r->draft != 0;
   [r->draft release];
@@ -635,35 +896,12 @@ static void fo_text_done_main(void *x) {
   [FO.tv scrollRangeToVisible:(fo_range){ end, 0 }];
   [r->text release];
 
-  char pr[160];
-  if (recovered) snprintf(pr, sizeof pr, "%s", fo_zh ? "已恢复草稿 · 未保存" : "Recovered draft · Not saved");
-  else if (r->big) snprintf(pr, sizeof pr, fo_zh ? "分段只读 · %s · %lld / %lld B" : "Chunked read only · %s · %lld / %lld B", fo_enc_name(r->enc), (long long)r->off, FO.file.st.size);
-  else if (FO.file.ro != FO_RO_NONE) snprintf(pr, sizeof pr, "%s", [fo_ro_label(FO.file.ro) UTF8String]);
-  else snprintf(pr, sizeof pr, "%s · %s", fo_enc_name(r->enc), r->nl == FO_NL_CRLF ? "CRLF" : r->nl == FO_NL_CR ? "CR" : "LF");
-  [[FO.root_vc navigationItem] setPrompt:fo_str(pr)];
-
-  id a = [C(NSMutableArray) array];
-  if (r->editable) [a addObject:fo_tool_act(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0)];
-  [a addObject:fo_tool_act(L("Find", "查找"), @"magnifyingglass", (void *)fo_act_find, 0, 0)];
-  [a addObject:fo_tool_act(L("Go to Line", "跳转行"), @"arrow.down.to.line", (void *)fo_act_goto_line, 0, 0)];
-  if (!r->big && (FO.kind == FO_JSON || FO.kind == FO_XML || FO.kind == FO_TEXT))
-    [a addObject:fo_tool_act(L("Toggle Pretty View", "切换格式化查看"), @"text.alignleft", (void *)fo_act_pretty, 0, 0)];
-  if (r->big) {
-    if (r->off > 0) {
-      [a addObject:fo_tool_act(L("First Chunk", "首页"), @"backward.end", (void *)fo_act_text_page, 0, 0)];
-      [a addObject:fo_tool_act(L("Previous Chunk", "上一段"), @"chevron.left", (void *)fo_act_text_page, 0, 1)];
-    }
-    if (r->off + (int64_t)r->used < FO.file.st.size) {
-      [a addObject:fo_tool_act(L("Next Chunk", "下一段"), @"chevron.right", (void *)fo_act_text_page, 0, 2)];
-      [a addObject:fo_tool_act(L("Tail (End)", "末尾"), @"forward.end", (void *)fo_act_text_page, 0, 3)];
-    }
+  if (FO.kind == FO_MD && !r->big) {
+    md_render();
+  } else {
+    fo_refresh_text_chrome();
+    if (recovered) [[FO.root_vc navigationItem] setSubtitle:L("Recovered draft · Not saved", "已恢复草稿 · 未保存")];
   }
-  [a addObject:fo_tool_act(L("Toggle Wrap", "切换自动换行"), @"arrow.turn.down.left", (void *)fo_act_wrap, 0, 0)];
-  [a addObject:fo_tool_act(L("Font Size", "字号"), @"textformat.size", (void *)fo_act_font, 0, 0)];
-  if (!FO.member) [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
-  [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
-  if (FO.kind == FO_MD && !r->big) md_render();
-  else if (r->editable) fo_text_buttons();
   free(r);
 }
 
@@ -839,13 +1077,13 @@ static void fo_hex_done_main(void *x) {
   [FO.tv setFont:[C(UIFont) monospacedSystemFontOfSize:FO.font_pt < 12 ? FO.font_pt : 12.0 weight:0]];
   [[FO.tv textContainer] setWidthTracksTextView:0];
   [[FO.tv textContainer] setSize:(fo_size){ 1000000.0, 10000000.0 }];
+  [FO.tv setTextContainerInset:(fo_inset){12, 8, 72, 8}];
   [FO.tv setText:fo_str(r->dump ? r->dump : "")];
   [FO.tv scrollRangeToVisible:(fo_range){ 0, 0 }];
   char pr[160];
   snprintf(pr, sizeof pr, "0x%llx – 0x%llx / %lld B%s",
            (unsigned long long)r->off, (unsigned long long)(r->off + r->len), FO.file.st.size,
            FO.file.ro != FO_RO_NONE ? (fo_zh ? " · 只读" : " · read only") : "");
-  [[FO.root_vc navigationItem] setPrompt:fo_str(pr)];
 
   id a = [C(NSMutableArray) array];
   if (r->off > 0) [a addObject:fo_tool_act(L("Previous Page", "上一页"), @"chevron.left", (void *)fo_hex_nav, 0, 0)];
@@ -855,8 +1093,19 @@ static void fo_hex_done_main(void *x) {
   [a addObject:fo_tool_act(L("Find Text", "查找文本"), @"text.magnifyingglass", (void *)fo_hex_find, 0, 1)];
   if (FO.file.ro == FO_RO_NONE && FO.file.st.size > 0)
     [a addObject:fo_tool_act(L("Edit Bytes…", "修改字节…"), @"pencil", (void *)fo_hex_edit, 0, 0)];
-  [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
-  if (FO.file.ro == FO_RO_NONE) fo_add_button(FO.root_vc, L("Edit", "编辑"), (void *)fo_hex_edit, 0, 0);
+  fo_style_nav(FO.root_vc, [fo_str(FO.file.orig_path) lastPathComponent], fo_str(pr), 1, a);
+
+  id left = [C(NSMutableArray) array];
+  if (FO.file.ro == FO_RO_NONE && FO.file.st.size > 0)
+    [left addObject:fo_bar_btn(L("Edit Bytes", "修改字节"), @"pencil", (void *)fo_hex_edit, 0, 0)];
+  id find_m = [C(NSMutableArray) array];
+  [find_m addObject:fo_tool_act(L("Go to Offset", "跳转偏移"), @"arrow.down.to.line", (void *)fo_hex_goto, 0, 0)];
+  [find_m addObject:fo_tool_act(L("Find Hex", "查找字节"), @"magnifyingglass", (void *)fo_hex_find, 0, 0)];
+  [find_m addObject:fo_tool_act(L("Find Text", "查找文本"), @"text.magnifyingglass", (void *)fo_hex_find, 0, 1)];
+  [left addObject:fo_bar_menu_btn(@"magnifyingglass", find_m)];
+  if (r->off > 0) [left addObject:fo_bar_btn(L("Prev", "上一页"), @"chevron.left", (void *)fo_hex_nav, 0, 0)];
+  if (r->off + r->len < (uint64_t)FO.file.st.size) [left addObject:fo_bar_btn(L("Next", "下一页"), @"chevron.right", (void *)fo_hex_nav, 0, 1)];
+  fo_set_toolbar(FO.root_vc, left);
   free(r->dump); free(r);
 }
 static void fo_hex_bg(void *x) {
@@ -888,7 +1137,10 @@ static void fo_macho_show_ent(struct fo_blk *b, id act) {
   [tv setEditable:0];
   [tv setFont:[C(UIFont) monospacedSystemFontOfSize:13.0 weight:0]];
   [tv setText:fo_str(FO.macho_ent)];
-  [vc setView:tv]; [vc setTitle:L("Entitlements", "权限声明")];
+  [tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
+  [vc setView:tv];
+  fo_style_nav(vc, L("Entitlements", "权限声明"), 0, 0, 0);
+  fo_set_toolbar(vc, 0);
   [FO.nav pushViewController:vc animated:1];
 }
 static void fo_macho_strings_done(void *x) {
@@ -901,7 +1153,10 @@ static void fo_macho_strings_done(void *x) {
   [tv setEditable:0];
   [tv setFont:[C(UIFont) monospacedSystemFontOfSize:13.0 weight:0]];
   [tv setText:fo_str(s ? s : "")];
-  [vc setView:tv]; [vc setTitle:L("Strings", "字符串")];
+  [tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
+  [vc setView:tv];
+  fo_style_nav(vc, L("Strings", "字符串"), 0, 0, 0);
+  fo_set_toolbar(vc, 0);
   [FO.nav pushViewController:vc animated:1];
   free(s);
 }
@@ -927,16 +1182,23 @@ static void fo_macho_done_main(void *x) {
   if (!FO.open || !FO.tv) { free(r->sum); free(r->ent); free(r); return; }
   free(FO.macho_ent); FO.macho_ent = r->ent;
   [FO.tv setEditable:0];
+  [FO.tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
   [FO.tv setText:r->ok && r->sum ? fo_str(r->sum) : L("Not a valid Mach-O binary.", "不是有效的 Mach-O 二进制文件。")];
-  [[FO.root_vc navigationItem] setPrompt:FO.file.ro ? fo_ro_label(FO.file.ro) : L("Mach-O · Edit bytes", "Mach-O · 字节编辑")];
   id a = [C(NSMutableArray) array];
   if (r->ok) {
     [a addObject:fo_tool_act(L("Entitlements", "权限声明"), @"checkmark.shield", (void *)fo_macho_show_ent, 0, 0)];
     [a addObject:fo_tool_act(L("Strings", "提取字符串"), @"text.quote", (void *)fo_macho_show_strings, 0, 0)];
   }
   if (!FO.member) [a addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
-  [[FO.root_vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:a]] autorelease]];
-  if (FO.file.ro == FO_RO_NONE) fo_add_button(FO.root_vc, L("Edit", "编辑"), (void *)fo_act_switch_hex, 0, 0);
+  fo_style_nav(FO.root_vc, [fo_str(FO.file.orig_path) lastPathComponent], FO.file.ro ? fo_ro_label(FO.file.ro) : 0, 1, a);
+  id left = [C(NSMutableArray) array];
+  if (r->ok) {
+    [left addObject:fo_bar_btn(L("Entitlements", "权限声明"), @"checkmark.shield", (void *)fo_macho_show_ent, 0, 0)];
+    [left addObject:fo_bar_btn(L("Strings", "字符串"), @"text.quote", (void *)fo_macho_show_strings, 0, 0)];
+  }
+  if (FO.file.ro == FO_RO_NONE)
+    [left addObject:fo_bar_btn(L("Edit Bytes", "字节编辑"), @"pencil", (void *)fo_act_switch_hex, 0, 0)];
+  fo_set_toolbar(FO.root_vc, left);
   free(r->sum); free(r);
 }
 static void fo_load_macho_bg(void *x) {
@@ -1013,10 +1275,14 @@ static void fo_font_done_main(void *x) {
     y += [lb frame].size.y + 18.0;
   }
   if (gf_rel) gf_rel(gf);
-  [sc setContentSize:(fo_size){ w + 32.0, y + 32.0 }];
+  [sc setContentSize:(fo_size){ w + 32.0, y + 80.0 }];
   [FO.root_vc setView:sc];
-  [[FO.root_vc navigationItem] setPrompt:FO.file.ro ? fo_ro_label(FO.file.ro) : L("Font Preview", "字体预览")];
-  if (!FO.file.ro) fo_add_button(FO.root_vc, L("Edit", "编辑"), (void *)fo_act_switch_hex, 0, 0);
+  id more = [C(NSMutableArray) array];
+  if (!FO.member) [more addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+  fo_style_nav(FO.root_vc, [fo_str(FO.file.orig_path) lastPathComponent], FO.file.ro ? fo_ro_label(FO.file.ro) : 0, 1, more);
+  id left = [C(NSMutableArray) array];
+  if (!FO.file.ro) [left addObject:fo_bar_btn(L("Edit Bytes", "字节编辑"), @"pencil", (void *)fo_act_switch_hex, 0, 0)];
+  fo_set_toolbar(FO.root_vc, left);
   [r->nsdata release]; free(r);
 }
 static void fo_load_font_bg(void *x) {

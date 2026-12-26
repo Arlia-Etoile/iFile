@@ -235,8 +235,11 @@ static void fo_pl_tap(id me, SEL c, id t, id ip) {
     [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
     [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:12.0 weight:0]];
     [tv setText:fo_str(hx.data ? hx.data : "")];
+    [tv setTextContainerInset:(fo_inset){12, 8, 72, 8}];
     fo_buf_free(&hx);
-    [dvc setView:tv]; [dvc setTitle:title];
+    [dvc setView:tv];
+    fo_style_nav(dvc, title, L("Data · Read only", "二进制数据 · 只读"), 0, 0);
+    fo_set_toolbar(dvc, 0);
     [FO.nav pushViewController:dvc animated:1];
     return;
   }
@@ -294,26 +297,30 @@ static id fo_make_plist_vc(id node, id title, int is_root) {
     }
   }
   id vc = [[(id)fo_plist_cls alloc] initWithStyle:2];
-  [vc setTitle:title];
   objc_setAssociatedObject(vc, &fo_pl_node_k, node, 0x301);
   objc_setAssociatedObject(vc, &fo_pl_keys_k, fo_pl_keys_for(node), 0x301);
-  if (is_root) {
-    [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
-    const char *fn = FO.pl_ro ? (fo_zh ? "描述文件 · 只读" : "Provisioning · Read only")
-                   : FO.pl_fmt == 200 ? "Binary Plist" : FO.pl_fmt == 1 ? "OpenStep / Strings" : "XML Plist";
-    char pr[128];
-    snprintf(pr, sizeof pr, "%s%s", fn, FO.file.ro != FO_RO_NONE ? (fo_zh ? " · 只读" : " · read only") : "");
-    [[vc navigationItem] setPrompt:fo_str(pr)];
+  id sub = 0;
+  if (is_root && (FO.pl_ro || FO.file.ro != FO_RO_NONE)) {
+    sub = FO.pl_ro ? L("Provisioning · Read only", "描述文件 · 只读") : fo_ro_label(FO.file.ro);
   }
+  id acts = [C(NSMutableArray) array];
+  id left = [C(NSMutableArray) array];
   if (!FO.pl_ro && FO.file.ro == FO_RO_NONE) {
-    id acts = [C(NSMutableArray) array];
     [acts addObject:fo_tool_act(L("Add Entry", "添加项"), @"plus", (void *)fo_pl_add_act, vc, 0)];
     if ([node isKindOfClass:C(NSDictionary)])
       [acts addObject:fo_tool_act(L("Rename Key…", "重命名键…"), @"pencil", (void *)fo_pl_rename_act, vc, 0)];
     [acts addObject:fo_tool_act(L("Save Plist", "保存属性列表"), @"square.and.arrow.down", (void *)fo_pl_save_act, 0, 0)];
-    [[vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Edit", "编辑") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:acts]] autorelease]];
+    [left addObject:fo_bar_btn(L("Add Entry", "添加项"), @"plus", (void *)fo_pl_add_act, vc, 0)];
+    if ([node isKindOfClass:C(NSDictionary)])
+      [left addObject:fo_bar_btn(L("Rename Key", "重命名键"), @"pencil", (void *)fo_pl_rename_act, vc, 0)];
+    [left addObject:fo_bar_btn(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_pl_save_act, 0, 0)];
   }
-  if (!FO.pl_ro && !FO.file.ro) fo_add_button(vc, L("Save", "保存"), (void *)fo_pl_save_act, 0, 0);
+  if (is_root && !FO.member) {
+    [acts addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+    if (![left count]) [left addObject:fo_bar_btn(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+  }
+  fo_style_nav(vc, title, sub, is_root, acts);
+  fo_set_toolbar(vc, left);
   return [vc autorelease];
 }
 
@@ -335,11 +342,12 @@ static void fo_plist_done_main(void *x) {
     id pvc = fo_make_plist_vc(FO.pl_root, [fo_str(FO.file.orig_path) lastPathComponent], 1);
     [FO.nav setViewControllers:[C(NSArray) arrayWithObject:pvc] animated:0];
     FO.root_vc = pvc; FO.tv = 0;
-    if (r->recovered) [[pvc navigationItem] setPrompt:L("Recovered draft · Not saved", "已恢复草稿 · 未保存")];
+    if (r->recovered) [[pvc navigationItem] setSubtitle:L("Recovered draft · Not saved", "已恢复草稿 · 未保存")];
   } else {
     [FO.tv setEditable:0];
     [FO.tv setText:[FO.pl_root description]];
-    [[FO.root_vc navigationItem] setPrompt:L("Scalar Property List · Read only", "单值属性列表 · 只读")];
+    fo_style_nav(FO.root_vc, [fo_str(FO.file.orig_path) lastPathComponent], L("Scalar Property List · Read only", "单值属性列表 · 只读"), 1, 0);
+    fo_set_toolbar(FO.root_vc, 0);
   }
   [r->err release]; free(r);
 }

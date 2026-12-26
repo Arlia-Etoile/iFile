@@ -96,8 +96,10 @@ static void fo_sql_cell_tap(id me, SEL c, id t, id ip) {
         [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
         [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:13.0 weight:0]];
         [tv setText:[obj description]];
-        [vc setView:tv]; [vc setTitle:title];
-        [[vc navigationItem] setPrompt:L("Nested Property List · Read only", "嵌套属性列表 · 只读")];
+        [tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
+        [vc setView:tv];
+        fo_style_nav(vc, title, L("Nested Property List · Read only", "嵌套属性列表 · 只读"), 0, 0);
+        fo_set_toolbar(vc, 0);
         [FO.nav pushViewController:vc animated:1];
         return;
       }
@@ -110,8 +112,11 @@ static void fo_sql_cell_tap(id me, SEL c, id t, id ip) {
     [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
     [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:12.0 weight:0]];
     [tv setText:fo_str(hx.data ? hx.data : "")];
+    [tv setTextContainerInset:(fo_inset){12, 8, 72, 8}];
     fo_buf_free(&hx);
-    [vc setView:tv]; [vc setTitle:title];
+    [vc setView:tv];
+    fo_style_nav(vc, title, L("BLOB · Read only", "二进制字段 · 只读"), 0, 0);
+    fo_set_toolbar(vc, 0);
     [FO.nav pushViewController:vc animated:1];
     return;
   }
@@ -120,10 +125,16 @@ static void fo_sql_cell_tap(id me, SEL c, id t, id ip) {
   [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
   [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:14.0 weight:0]];
   [tv setText:fo_str(cell->text ? cell->text : "")];
-  [vc setView:tv]; [vc setTitle:title];
-  if (!rows->editable) [[vc navigationItem] setPrompt:L("No unique row identifier", "无唯一行标识")];
-  if (!FO.file.ro && rows->editable && cell->type != FO_SQL_BLOB && cell->text && strlen(cell->text) < 8191)
-    fo_add_button(vc, L("Edit", "编辑"), (void *)fo_sql_edit_act, me, col);
+  [tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
+  [vc setView:tv];
+  id sub = !rows->editable ? L("No unique row identifier", "无唯一行标识") : 0;
+  id acts = [C(NSMutableArray) array], left = [C(NSMutableArray) array];
+  if (!FO.file.ro && rows->editable && cell->type != FO_SQL_BLOB && cell->text && strlen(cell->text) < 8191) {
+    [acts addObject:fo_tool_act(L("Edit Cell", "编辑单元格"), @"pencil", (void *)fo_sql_edit_act, me, col)];
+    [left addObject:fo_bar_btn(L("Edit", "编辑"), @"pencil", (void *)fo_sql_edit_act, me, col)];
+  }
+  fo_style_nav(vc, title, sub, 0, acts);
+  fo_set_toolbar(vc, left);
   [FO.nav pushViewController:vc animated:1];
 }
 static long fo_sql_det_rows(id me, SEL c, id t, long s) {
@@ -203,7 +214,8 @@ static void fo_sql_r_tap(id me, SEL c, id t, id ip) {
   objc_setAssociatedObject(dvc, &fo_sql_rows_k, objc_getAssociatedObject(me, &fo_sql_rows_k), 0x301);
   objc_setAssociatedObject(dvc, &fo_sql_rowidx_k, [C(NSNumber) numberWithInteger:[ip row]], 0x301);
   char tt[32]; snprintf(tt, sizeof tt, "Row #%lld", (long long)([objc_getAssociatedObject(me, &fo_sql_off_k) longLongValue] + [ip row] + 1));
-  [dvc setTitle:fo_str(tt)];
+  fo_style_nav(dvc, fo_str(tt), 0, 0, 0);
+  fo_set_toolbar(dvc, 0);
   [FO.nav pushViewController:dvc animated:1];
 }
 static void fo_sql_schema_act(struct fo_blk *b, id act) {
@@ -246,20 +258,27 @@ static void fo_sql_push_rows(id title, const char *table, const char *schema, in
     }
   }
   id vc = [[[(id)fo_sql_row_cls alloc] initWithStyle:2] autorelease];
-  [vc setTitle:title];
   objc_setAssociatedObject(vc, &fo_sql_rows_k, [C(NSNumber) numberWithLongLong:(long long)(uintptr_t)rows], 0x301);
   objc_setAssociatedObject(vc, &fo_sql_off_k, [C(NSNumber) numberWithLongLong:off], 0x301);
   if (table) objc_setAssociatedObject(vc, &fo_sql_tname_k, fo_str(table), 0x301);
   if (schema) objc_setAssociatedObject(vc, &fo_sql_schema_k, fo_str(schema), 0x301);
   char pr[96]; snprintf(pr, sizeof pr, fo_zh ? "%d 行 · %d 列（偏移 %lld）" : "%d rows · %d cols (offset %lld)", rows->nrows, rows->ncols, (long long)off);
-  [[vc navigationItem] setPrompt:fo_str(pr)];
 
-  id acts = [C(NSMutableArray) array];
-  if (schema && schema[0]) [acts addObject:fo_tool_act(L("Schema", "查看结构"), @"doc.plaintext", (void *)fo_sql_schema_act, vc, 0)];
-  if (!custom_sql && off > 0) [acts addObject:fo_tool_act(L("Previous 100", "上一页"), @"chevron.left", (void *)fo_sql_page_act, vc, 0)];
-  if (!custom_sql && rows->truncated) [acts addObject:fo_tool_act(L("Next 100", "下一页"), @"chevron.right", (void *)fo_sql_page_act, vc, 1)];
-  if ([acts count])
-    [[vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:acts]] autorelease]];
+  id acts = [C(NSMutableArray) array], left = [C(NSMutableArray) array];
+  if (schema && schema[0]) {
+    [acts addObject:fo_tool_act(L("Schema", "查看结构"), @"doc.plaintext", (void *)fo_sql_schema_act, vc, 0)];
+    [left addObject:fo_bar_btn(L("Schema", "查看结构"), @"doc.plaintext", (void *)fo_sql_schema_act, vc, 0)];
+  }
+  if (!custom_sql && off > 0) {
+    [acts addObject:fo_tool_act(L("Previous 100", "上一页"), @"chevron.left", (void *)fo_sql_page_act, vc, 0)];
+    [left addObject:fo_bar_btn(L("Prev", "上一页"), @"chevron.left", (void *)fo_sql_page_act, vc, 0)];
+  }
+  if (!custom_sql && rows->truncated) {
+    [acts addObject:fo_tool_act(L("Next 100", "下一页"), @"chevron.right", (void *)fo_sql_page_act, vc, 1)];
+    [left addObject:fo_bar_btn(L("Next", "下一页"), @"chevron.right", (void *)fo_sql_page_act, vc, 1)];
+  }
+  fo_style_nav(vc, title, fo_str(pr), 0, acts);
+  fo_set_toolbar(vc, left);
   [FO.nav pushViewController:vc animated:1];
 }
 
@@ -320,14 +339,17 @@ static void fo_sql_open_done(void *x) {
     }
   }
   id vc = [[[(id)fo_sql_tbl_cls alloc] initWithStyle:2] autorelease];
-  [vc setTitle:[fo_str(FO.file.orig_path) lastPathComponent]];
-  [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
-  [[vc navigationItem] setPrompt:FO.file.ro ? fo_ro_label(FO.file.ro) : L("SQLite · Tap a cell to edit", "SQLite · 轻点单元格编辑")];
-  id qa = [C(UIAction) actionWithTitle:@"SQL" image:[C(UIImage) systemImageNamed:@"terminal"] identifier:0 handler:(id)fo_blk_make((void *)fo_sql_query_act, 0, 0)];
-  [[vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithPrimaryAction:qa] autorelease]];
+  id acts = [C(NSMutableArray) array], left = [C(NSMutableArray) array];
+  [acts addObject:fo_tool_act(L("Read-Only SQL", "只读 SQL 查询"), @"terminal", (void *)fo_sql_query_act, 0, 0)];
+  [left addObject:fo_bar_btn(@"SQL", @"terminal", (void *)fo_sql_query_act, 0, 0)];
+  if (!FO.file.ro) {
+    [acts addObject:fo_tool_act(L("Edit Bytes", "字节编辑"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+    [left addObject:fo_bar_btn(L("Edit Bytes", "字节编辑"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+  }
+  fo_style_nav(vc, [fo_str(FO.file.orig_path) lastPathComponent], FO.file.ro ? fo_ro_label(FO.file.ro) : 0, 1, acts);
+  fo_set_toolbar(vc, left);
   [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
   FO.root_vc = vc; FO.tv = 0;
-  if (!FO.file.ro) fo_add_button(vc, L("Edit Bytes", "字节编辑"), (void *)fo_act_switch_hex, 0, 0);
   free(r);
 }
 static void fo_sql_open_bg(void *x) {
@@ -360,7 +382,7 @@ struct fo_ext_res { fo_arc_status st; size_t ok, skip; };
 static void fo_arc_progress_main(void *x) {
   char msg[64];
   snprintf(msg, sizeof msg, fo_zh ? "正在解压 %lu%%" : "Extracting %lu%%", (unsigned long)x);
-  [[FO.root_vc navigationItem] setPrompt:fo_str(msg)];
+  [[FO.root_vc navigationItem] setSubtitle:fo_str(msg)];
 }
 static int fo_arc_prog_cb(size_t done, size_t total, void *ctx) {
   (void)ctx;
@@ -372,7 +394,7 @@ static int fo_arc_ow_cb(const char *rel, void *ctx) { (void)rel; struct fo_ext_r
 static void fo_arc_ext_done(void *x) {
   struct fo_ext_res *r = (struct fo_ext_res *)x;
   FO.busy = 0;
-  [[FO.root_vc navigationItem] setPrompt:0];
+  [[FO.root_vc navigationItem] setSubtitle:0];
   char msg[160];
   if (r->st == FO_ARC_OK)
     snprintf(msg, sizeof msg, fo_zh ? "已解压 %zu 个文件（跳过 %zu 个）。" : "Extracted %zu files (%zu skipped).", r->ok, r->skip);
@@ -479,14 +501,19 @@ static void fo_member_edit(struct fo_blk *b, id act) {
   FO.tv = [vc view]; FO.root_vc = vc;
   fo_draft_key();
   [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
-  [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
-  [[vc navigationItem] setPrompt:[fo_str(FO.file.orig_path) lastPathComponent]];
-  [[vc navigationItem] setRightBarButtonItem:0];
-  fo_add_button(vc, L("Save", "保存"), (void *)fo_act_text_save, 0, 0);
+  id acts = [C(NSMutableArray) array], left = [C(NSMutableArray) array];
+  [acts addObject:fo_tool_act(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0)];
+  [acts addObject:fo_tool_act(L("Hide Keyboard", "收起键盘"), @"keyboard.chevron.compact.down", (void *)fo_text_hide_kb, 0, 0)];
+  [acts addObject:fo_tool_act(L("Find", "查找"), @"magnifyingglass", (void *)fo_act_find, 0, 0)];
+  [acts addObject:fo_tool_act(L("Go to Line", "跳转行"), @"arrow.down.to.line", (void *)fo_act_goto_line, 0, 0)];
+  [left addObject:fo_bar_btn(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_act_text_save, 0, 0)];
+  fo_style_nav(vc, [fo_str(FO.arc_list.items[FO.member - 1].path) lastPathComponent], [fo_str(FO.file.orig_path) lastPathComponent], 1, acts);
+  fo_set_toolbar(vc, left);
   [FO.original_text release]; FO.original_text = [[FO.tv text] copy];
   id draft = fo_read_draft(0);
   if (draft) { [FO.tv setText:draft]; [draft release]; }
   [FO.tv setAutocorrectionType:1]; [FO.tv setSmartQuotesType:1]; [FO.tv setSmartDashesType:1];
+  [FO.tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
   [FO.tv setEditable:1];
   [FO.tv becomeFirstResponder];
 }
@@ -502,7 +529,10 @@ static void fo_arc_tap(id me, SEL c, id t, id ip) {
     [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
     [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:13.0 weight:0]];
     [tv setText:fo_str(FO.arc_list.pkg_meta)];
-    [vc setView:tv]; [vc setTitle:L("Package Info", "包信息")];
+    [tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
+    [vc setView:tv];
+    fo_style_nav(vc, L("Package Info", "包信息"), 0, 0, 0);
+    fo_set_toolbar(vc, 0);
     [FO.nav pushViewController:vc animated:1];
     return;
   }
@@ -512,8 +542,10 @@ static void fo_arc_tap(id me, SEL c, id t, id ip) {
     [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
     [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:13.0 weight:0]];
     [tv setText:fo_str(FO.arc_list.script_texts[row])];
-    [vc setView:tv]; [vc setTitle:fo_str(FO.arc_list.script_names[row])];
-    [[vc navigationItem] setPrompt:L("Script · View only", "脚本 · 仅查看")];
+    [tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
+    [vc setView:tv];
+    fo_style_nav(vc, fo_str(FO.arc_list.script_names[row]), L("Script · View only", "脚本 · 仅查看"), 0, 0);
+    fo_set_toolbar(vc, 0);
     [FO.nav pushViewController:vc animated:1];
     return;
   }
@@ -558,8 +590,15 @@ static void fo_arc_tap(id me, SEL c, id t, id ip) {
   [tv setBackgroundColor:[C(UIColor) systemBackgroundColor]];
   [tv setEditable:0]; [tv setFont:[C(UIFont) monospacedSystemFontOfSize:13.0 weight:0]];
   [tv setText:content];
-  [vc setView:tv]; [vc setTitle:[fo_str(e->path) lastPathComponent]];
-  if (editable) fo_add_button(vc, L("Edit", "编辑"), (void *)fo_member_edit, vc, row);
+  [tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
+  [vc setView:tv];
+  id acts = [C(NSMutableArray) array], left = [C(NSMutableArray) array];
+  if (editable) {
+    [acts addObject:fo_tool_act(L("Edit Entry", "编辑此条目"), @"pencil", (void *)fo_member_edit, vc, row)];
+    [left addObject:fo_bar_btn(L("Edit", "编辑"), @"pencil", (void *)fo_member_edit, vc, row)];
+  }
+  fo_style_nav(vc, [fo_str(e->path) lastPathComponent], 0, 0, acts);
+  fo_set_toolbar(vc, left);
   [FO.nav pushViewController:vc animated:1];
 }
 
@@ -617,18 +656,22 @@ static void fo_arc_open_done(void *x) {
     }
   }
   id vc = [[[(id)fo_arc_cls alloc] initWithStyle:2] autorelease];
-  [vc setTitle:[fo_str(FO.file.orig_path) lastPathComponent]];
-  [[vc navigationItem] setLeftBarButtonItem:fo_close_btn()];
-  id acts = [C(NSMutableArray) array];
-  [acts addObject:fo_tool_act(L("Extract (Skip Existing)…", "解压（跳过同名）…"), @"arrow.down.doc", (void *)fo_arc_ext_act, 0, 0)];
-  [acts addObject:fo_tool_act(L("Extract (Overwrite)…", "解压（覆盖同名）…"), @"arrow.down.doc.fill", (void *)fo_arc_ext_act, 0, 1)];
-  [acts addObject:fo_tool_act(L("Cancel Extraction", "取消解压"), @"xmark.circle", (void *)fo_arc_cancel_act, 0, 0)];
+  id acts = [C(NSMutableArray) array], ext_m = [C(NSMutableArray) array], left = [C(NSMutableArray) array];
+  [ext_m addObject:fo_tool_act(L("Extract (Skip Existing)…", "解压（跳过同名）…"), @"arrow.down.doc", (void *)fo_arc_ext_act, 0, 0)];
+  [ext_m addObject:fo_tool_act(L("Extract (Overwrite)…", "解压（覆盖同名）…"), @"arrow.down.doc.fill", (void *)fo_arc_ext_act, 0, 1)];
+  [ext_m addObject:fo_tool_act(L("Cancel Extraction", "取消解压"), @"xmark.circle", (void *)fo_arc_cancel_act, 0, 0)];
+  for (unsigned long i = 0; i < [ext_m count]; ++i) [acts addObject:N(ext_m, i)];
   if (FO.arc_list.fmt == FO_ARC_DEB || FO.arc_list.fmt == FO_ARC_IPA)
     [acts addObject:fo_tool_act(L("Share / Open In…", "共享 / 用其他应用打开…"), @"square.and.arrow.up", (void *)fo_arc_share_act, 0, 0)];
-  [[vc navigationItem] setRightBarButtonItem:[[[C(UIBarButtonItem) alloc] initWithTitle:L("Tools", "工具") menu:[C(UIMenu) menuWithTitle:@"" image:0 identifier:0 options:0 children:acts]] autorelease]];
+  [left addObject:fo_bar_menu_btn(@"arrow.down.doc", ext_m)];
+  if (!FO.file.ro) {
+    [acts addObject:fo_tool_act(L("Edit Bytes", "字节编辑"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+    [left addObject:fo_bar_btn(L("Edit Bytes", "字节编辑"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
+  }
+  fo_style_nav(vc, [fo_str(FO.file.orig_path) lastPathComponent], FO.file.ro ? fo_ro_label(FO.file.ro) : 0, 1, acts);
+  fo_set_toolbar(vc, left);
   [FO.nav setViewControllers:[C(NSArray) arrayWithObject:vc] animated:0];
   FO.root_vc = vc; FO.tv = 0;
-  if (!FO.file.ro) fo_add_button(vc, L("Edit Bytes", "字节编辑"), (void *)fo_act_switch_hex, 0, 0);
   free(r);
 }
 static void fo_arc_open_bg(void *x) {
