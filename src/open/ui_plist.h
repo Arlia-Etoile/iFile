@@ -47,16 +47,9 @@ static void fo_pl_save_act(struct fo_blk *b, id act) {
     fo_say(L("Read Only", "只读"), FO.pl_ro ? L("This property list is read only.", "此属性列表只读。") : fo_ro_label(FO.file.ro));
     return;
   }
-  id data = 0;
-  if (FO.pl_fmt == 1) {
-    // OpenStep/.strings: preserve textual representation
-    id s = [FO.pl_root description];
-    data = s ? [s dataUsingEncoding:4] : 0;
-  } else {
-    unsigned long fmt = (FO.pl_fmt == 200) ? 200UL : 100UL;
-    id err = 0;
-    data = [C(NSPropertyListSerialization) dataWithPropertyList:FO.pl_root format:fmt options:0 error:&err];
-  }
+  unsigned long fmt = (FO.pl_fmt == 200) ? 200UL : 100UL;
+  id err = 0;
+  id data = [C(NSPropertyListSerialization) dataWithPropertyList:FO.pl_root format:fmt options:0 error:&err];
   if (!data) {
     fo_say(L("Serialize Failed", "序列化失败"), L("Could not encode property list in its original format.", "无法按原格式编码属性列表。"));
     return;
@@ -64,17 +57,16 @@ static void fo_pl_save_act(struct fo_blk *b, id act) {
   fo_begin_save((const uint8_t *)[data bytes], [data length], 0, 0, 1);
 }
 
-struct fo_pl_edit_ctx { id vc, node, key; long idx; int adding; };
-static id fo_pl_parse_val(const char *s, int type_tag) {
+extern unsigned char CFNumberIsFloatType(id);
+struct fo_pl_edit_ctx { id vc, node, key, shown; long idx; int adding; };
+// Returns nil if a number is not one. real: a whole number is stored as a real too.
+static id fo_pl_parse_val(const char *s, int type_tag, int real) {
   if (type_tag == 0) return fo_str(s);
   if (type_tag == 1) { // Integer / Float
-    if (strchr(s, '.')) {
-      double d = 0; int neg = (*s == '-'); const char *p = neg ? s + 1 : s;
-      while (*p >= '0' && *p <= '9') d = d * 10 + (*p++ - '0');
-      if (*p == '.') { double f = 0.1; for (++p; *p >= '0' && *p <= '9'; ++p) { d += (*p - '0') * f; f *= 0.1; } }
-      return [C(NSNumber) numberWithDouble:neg ? -d : d];
-    }
-    return [C(NSNumber) numberWithLongLong:[fo_str(s) longLongValue]];
+    int64_t v; uint64_t u; double d;
+    if (real || strpbrk(s, ".eE")) return fo_parse_real(s, &d) ? [C(NSNumber) numberWithDouble:d] : 0;
+    int r = fo_parse_int(s, &v, &u);
+    return r == 1 ? [C(NSNumber) numberWithLongLong:v] : r == 2 ? [C(NSNumber) numberWithUnsignedLongLong:u] : 0;
   }
   if (type_tag == 2) return [C(NSNumber) numberWithBool:(s[0] == '1' || s[0] == 't' || s[0] == 'T' || s[0] == 'y' || s[0] == 'Y')];
   if (type_tag == 3) return [C(NSMutableDictionary) dictionary];
@@ -82,6 +74,9 @@ static id fo_pl_parse_val(const char *s, int type_tag) {
   return fo_str(s);
 }
 
+static void fo_pl_not_number(void) {
+  fo_say(L("Not a Number", "不是数字"), L("Enter a valid number. Nothing was changed.", "请输入有效的数字，内容未改动。"));
+}
 static void fo_pl_apply_edit(const char *s, void *x) {
   struct fo_pl_edit_ctx *ec = (struct fo_pl_edit_ctx *)x;
   if (!ec) return;
@@ -105,8 +100,9 @@ static void fo_pl_apply_edit(const char *s, void *x) {
         else if (!strncmp(vstr, "bool:", 5)) { tt = 2; vstr += 5; }
         else if (!strcmp(vstr, "dict")) { tt = 3; vstr = ""; }
         else if (!strcmp(vstr, "array")) { tt = 4; vstr = ""; }
-        [ec->node setObject:fo_pl_parse_val(vstr, tt) forKey:fo_str(kbuf)];
-        FO.dirty = 1;
+        id nv = fo_pl_parse_val(vstr, tt, 0);
+        if (nv) { [ec->node setObject:nv forKey:fo_str(kbuf)]; FO.dirty = 1; }
+        else fo_pl_not_number();
       }
     } else if ([ec->node isKindOfClass:objc_getClass("NSArray")]) {
       int tt = 0; const char *vstr = s;
@@ -114,11 +110,12 @@ static void fo_pl_apply_edit(const char *s, void *x) {
       else if (!strncmp(vstr, "bool:", 5)) { tt = 2; vstr += 5; }
       else if (!strcmp(vstr, "dict")) { tt = 3; vstr = ""; }
       else if (!strcmp(vstr, "array")) { tt = 4; vstr = ""; }
-      [ec->node addObject:fo_pl_parse_val(vstr, tt)];
-      FO.dirty = 1;
+      id nv = fo_pl_parse_val(vstr, tt, 0);
+      if (nv) { [ec->node addObject:nv]; FO.dirty = 1; }
+      else fo_pl_not_number();
     }
-  } else {
-    int tt = 0; const char *vstr = s;
+  } else if (!fo_field_same(s, [ec->shown UTF8String])) {
+    int tt = 0, real = 0; const char *vstr = s;
     if (!strncmp(vstr, "int:", 4)) { tt = 1; vstr += 4; }
     else if (!strncmp(vstr, "bool:", 5)) { tt = 2; vstr += 5; }
     else if (!strncmp(vstr, "str:", 4)) { tt = 0; vstr += 4; }
@@ -127,16 +124,17 @@ static void fo_pl_apply_edit(const char *s, void *x) {
     else {
       id cur = ec->key ? [ec->node objectForKey:ec->key] : [ec->node objectAtIndex:(unsigned long)ec->idx];
       if (fo_pl_is_bool(cur)) tt = 2;
-      else if ([cur isKindOfClass:objc_getClass("NSNumber")]) tt = 1;
+      else if ([cur isKindOfClass:objc_getClass("NSNumber")]) { tt = 1; real = CFNumberIsFloatType(cur); }
     }
-    id nv = fo_pl_parse_val(vstr, tt);
-    if (ec->key) [ec->node setObject:nv forKey:ec->key];
+    id nv = fo_pl_parse_val(vstr, tt, real);
+    if (!nv) fo_pl_not_number();
+    else if (ec->key) [ec->node setObject:nv forKey:ec->key];
     else [ec->node replaceObjectAtIndex:(unsigned long)ec->idx withObject:nv];
-    FO.dirty = 1;
+    if (nv) FO.dirty = 1;
   }
   objc_setAssociatedObject(ec->vc, &fo_pl_keys_k, fo_pl_keys_for(ec->node), 0x301);
   [[ec->vc tableView] reloadData];
-  [ec->key release];
+  [ec->key release]; [ec->shown release];
   free(ec);
 }
 
@@ -243,7 +241,9 @@ static void fo_pl_tap(id me, SEL c, id t, id ip) {
     [FO.nav pushViewController:dvc animated:1];
     return;
   }
-  if (FO.pl_ro || FO.file.ro != FO_RO_NONE) {
+  int is_str = [v isKindOfClass:objc_getClass("NSString")];
+  // Dates, other types and strings that a C string can't hold have no text form that could be stored back.
+  if (FO.pl_ro || FO.file.ro != FO_RO_NONE || (is_str ? ![fo_str([v UTF8String]) isEqual:v] : ![v isKindOfClass:objc_getClass("NSNumber")])) {
     fo_say(title, fo_pl_type_summary(v));
     return;
   }
@@ -258,7 +258,8 @@ static void fo_pl_tap(id me, SEL c, id t, id ip) {
   }
   struct fo_pl_edit_ctx *ec = (struct fo_pl_edit_ctx *)calloc(1, sizeof *ec);
   ec->vc = me; ec->node = node; ec->key = [k retain]; ec->idx = row; ec->adding = 0;
-  id init = [v isKindOfClass:objc_getClass("NSString")] ? v : [v isKindOfClass:objc_getClass("NSNumber")] ? [v stringValue] : [v description];
+  id init = is_str ? v : [v stringValue];
+  ec->shown = [init copy];
   fo_prompt(title, L("Edit value (prefix str:/int:/bool:/dict/array to switch type)", "编辑值（可用 str:/int:/bool:/dict/array 切换类型）"), init, fo_pl_apply_edit, ec);
 }
 static BOOL fo_pl_can_edit(id me, SEL c, id t, id ip) {
@@ -281,6 +282,11 @@ static void fo_pl_commit(id me, SEL c, id t, long style, id ip) {
   [t reloadData];
 }
 
+static void fo_pl_as_text(struct fo_blk *b, id act) {
+  (void)b; (void)act;
+  fo_switch_viewer(FO_TEXT);
+}
+
 static id fo_make_plist_vc(id node, id title, int is_root) {
   if (!fo_plist_cls) {
     fo_plist_cls = objc_allocateClassPair(objc_getClass("UITableViewController"), "iDroidPlistVC", 0);
@@ -301,7 +307,7 @@ static id fo_make_plist_vc(id node, id title, int is_root) {
   objc_setAssociatedObject(vc, &fo_pl_keys_k, fo_pl_keys_for(node), 0x301);
   id sub = 0;
   if (is_root && (FO.pl_ro || FO.file.ro != FO_RO_NONE)) {
-    sub = FO.pl_ro ? L("Provisioning · Read only", "描述文件 · 只读") : fo_ro_label(FO.file.ro);
+    sub = FO.pl_ro && FO.pl_fmt == 1 ? L("Text format · Read only", "文本格式 · 只读") : FO.pl_ro ? L("Provisioning · Read only", "描述文件 · 只读") : fo_ro_label(FO.file.ro);
   }
   id acts = [C(NSMutableArray) array];
   id left = [C(NSMutableArray) array];
@@ -314,6 +320,10 @@ static id fo_make_plist_vc(id node, id title, int is_root) {
     if ([node isKindOfClass:C(NSDictionary)])
       [left addObject:fo_bar_btn(L("Rename Key", "重命名键"), @"pencil", (void *)fo_pl_rename_act, vc, 0)];
     [left addObject:fo_bar_btn(L("Save", "保存"), @"square.and.arrow.down", (void *)fo_pl_save_act, 0, 0)];
+  }
+  if (is_root && !FO.member && FO.pl_fmt == 1) {
+    [acts addObject:fo_tool_act(L("Edit as Text", "以文本编辑"), @"doc.text", (void *)fo_pl_as_text, 0, 0)];
+    [left addObject:fo_bar_btn(L("Edit as Text", "以文本编辑"), @"doc.text", (void *)fo_pl_as_text, 0, 0)];
   }
   if (is_root && !FO.member) {
     [acts addObject:fo_tool_act(L("Hex View", "十六进制"), @"number.square", (void *)fo_act_switch_hex, 0, 0)];
@@ -375,8 +385,11 @@ static void fo_load_plist_bg(void *x) {
         unsigned long fmt = 0; id err = 0;
         // NSPropertyListMutableContainersAndLeaves = 2
         id obj = [C(NSPropertyListSerialization) propertyListWithData:data options:2 format:&fmt error:&err];
-        if (obj) { r->ok = 1; r->fmt = fmt; r->root = [obj retain]; }
-        else r->err = [L("Could not parse property list.", "无法解析属性列表。") retain];
+        if (obj) {
+          r->ok = 1; r->fmt = fmt; r->root = [obj retain];
+          // Writing the OpenStep format back would lose its comments, order and layout.
+          if (fmt == 1) r->ro = 1;
+        } else r->err = [L("Could not parse property list.", "无法解析属性列表。") retain];
       }
     }
     free(buf);

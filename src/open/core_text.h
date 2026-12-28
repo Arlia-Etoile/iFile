@@ -17,8 +17,19 @@ enum {
   FO_NL_CR = 2
 };
 
-// Detects encoding (FO_ENC_*) and sets *bom_len (0, 2, or 3).
-int fo_text_encoding(const uint8_t *p, size_t n, int *bom_len);
+// Detects encoding (FO_ENC_*) and sets *bom_len (0, 2, or 3). With partial set, a character cut off at the end is accepted.
+int fo_text_encoding(const uint8_t *p, size_t n, int partial, int *bom_len);
+
+// For n bytes read at off, where a character may be cut: sets *lead to the first usable byte (after a line break if one is near).
+// Returns enc, or the detected encoding when enc is 0. more: the file goes on after these bytes.
+int fo_text_chunk(const uint8_t *p, size_t n, int64_t off, int enc, int more, size_t *lead);
+
+// Decimal numbers, whole string only. fo_parse_int returns 1 with *v set, 2 if only *u can hold it, else 0.
+int fo_parse_int(const char *s, int64_t *v, uint64_t *u);
+int fo_parse_real(const char *s, double *v);
+
+// 1 if text from a one-line field is what the field was filled with. Such a field may drop line breaks or show them as spaces.
+int fo_field_same(const char *typed, const char *filled);
 
 // Detects dominant newline style in UTF-8 text.
 int fo_text_newline(const char *s, size_t n);

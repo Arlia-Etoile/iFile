@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Strictly read-only SQLite3 browser via dlopen (?mode=ro&immutable=1, PRAGMA query_only=ON, zero WAL/SHM creation).
+// SQLite3 browser via dlopen, read-only (?mode=ro&immutable=1, PRAGMA query_only=ON, zero WAL/SHM creation), and edits of single cells.
 #pragma once
 #include "core_base.h"
 
@@ -36,6 +36,7 @@ typedef struct {
   char *text;      // formatted display text (or UTF-8 value)
   uint8_t *blob;   // raw bytes for BLOB (capped at 256 KB per cell)
   size_t blob_len;
+  int partial;     // 1 if text is not the whole value (cut, or it has a NUL inside)
   int is_plist;    // 1 if BLOB starts with bplist00 or XML plist
 } fo_sql_cell;
 
@@ -46,8 +47,25 @@ typedef struct {
   fo_sql_cell *cells; // nrows * ncols
 } fo_sql_rows;
 
-// Modify one field in a private working copy. The caller publishes it only after confirmation.
-int fo_sql_change_copy(const char *path, const char *table, const char *column, int64_t rowid, const char *value);
+typedef struct {
+  char table[256], column[256], value[8193];
+  int64_t rowid;
+  fo_sql_type type; // how value is stored
+} fo_sql_edit;
+
+typedef enum { FO_SQL_FAILED = 0, FO_SQL_DONE = 1, FO_SQL_BUSY = 2, FO_SQL_CHANGED = 3 } fo_sql_rc;
+
+// Picks the type a new value is stored as: numbers stay numbers. Returns 0 if the text does not fit the cell.
+int fo_sql_type_for(fo_sql_type old, const char *value, fo_sql_type *out);
+
+// Changes one field of the database itself, in a transaction no other connection can be part of.
+// same is asked once the lock is held; when it returns 0 nothing is written.
+fo_sql_rc fo_sql_change_cell(const char *path, const fo_sql_edit *e, int (*same)(void *), void *ctx);
+
+// Keeps every other connection out while the file is written directly. Returns 0 if the database is in use.
+// *out stays 0 if SQLite can't read the file.
+int fo_sql_lock(const char *path, fo_sql_db **out);
+void fo_sql_unlock(fo_sql_db *db);
 
 // Opens database strictly read-only with immutable=1 (no -wal/-shm, no recovery, no checkpoint).
 int fo_sql_open(const char *path, fo_sql_db **out, char *err, size_t errcap);

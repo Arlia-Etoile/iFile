@@ -161,7 +161,7 @@ static void fo_present_viewer(const char *path, int kind);
 static void fo_open_plist_vc(void);
 static void fo_open_sqlite_vc(void);
 static void fo_open_archive_vc(void);
-static void fo_load_text_chunk(int64_t off, int enc_hint);
+static void fo_load_text_chunk(int64_t off, int enc_hint, int aligned);
 static void fo_load_hex_page(uint64_t off);
 static void fo_load_macho_bg(void *x);
 static void fo_load_font_bg(void *x);
@@ -477,12 +477,12 @@ static void fo_dispatch_kind(fo_kind k) {
     case FO_PKG:     fo_open_archive_vc(); break;
     case FO_MACHO:   fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_macho_bg); break;
     case FO_FONT:    fo_set_busy(1); dispatch_async_f(dispatch_get_global_queue(0, 0), 0, fo_load_font_bg); break;
-    case FO_LOG:     fo_load_text_chunk(FO.file.st.size > 2 * FO_MB ? fo_tail_offset(FO.file.st.size, 65536) : 0, 0); break;
+    case FO_LOG:     fo_load_text_chunk(FO.file.st.size > 2 * FO_MB ? fo_tail_offset(FO.file.st.size, 65536) : 0, 0, 0); break;
     case FO_MD:
     case FO_JSON:
     case FO_XML:
     case FO_TEXT:
-    default:         fo_load_text_chunk(0, 0); break;
+    default:         fo_load_text_chunk(0, 0, 0); break;
   }
 }
 
@@ -515,15 +515,6 @@ static void fo_switch_viewer(fo_kind k) {
 // --- Common save result handler with hard-link / metadata-failure confirmation ---
 static void fo_load_hex_page(uint64_t off);
 struct fo_save_res { fo_save_rc rc; };
-static int fo_sql_live(void) {
-  const char *suffix[] = {"-wal", "-shm", "-journal"};
-  char p[1100]; struct fo_stat64 st;
-  for (int i = 0; i < 3; i++) {
-    snprintf(p, sizeof p, "%s%s", FO.file.real_path, suffix[i]);
-    if (!lstat(p, &st)) return 1;
-  }
-  return 0;
-}
 static void fo_run_save_bg(void *x);
 static void fo_confirm_inplace(void *ctx) {
   (void)ctx;
@@ -587,6 +578,8 @@ static void fo_save_done_main(void *x) {
          : rc == FO_SAVE_RESTORE_FAIL ? L("Write and recovery failed. Check the first-save backup before proceeding.", "写入及恢复均失败。请先检查首次保存时的备份。")
          : rc == FO_SAVE_CHANGED ? L("The file changed on disk since you opened it. Not overwritten.", "打开后文件已被改动，为避免覆盖已取消保存。")
          : rc == FO_SAVE_BACKUP_FAIL ? L("Could not create first-save backup copy. Original untouched.", "首次保存前创建备份失败，原文件未改动。")
+         : rc == FO_SAVE_BUSY ? L("An app is using this database. Close it and try again.", "有应用正在使用此数据库，请关闭后重试。")
+         : rc == FO_SAVE_REFUSED ? L("The database did not accept this value. Nothing was changed.", "数据库未接受此值，内容未改动。")
          : rc == FO_SAVE_READONLY ? L("This file is read only.", "此文件只读。")
          : L("Write failed. If you chose Write In Place, check the file before retrying.", "写入失败。如果选择了就地写入，请先检查文件内容再重试。");
   fo_say(L("Not Saved", "未保存"), msg);
@@ -599,7 +592,7 @@ static void fo_run_save_bg(void *x) {
     uint8_t *archive = fo_arc_replace(FO.arc_raw, FO.arc_raw_len, &FO.arc_list, FO.member - 1, FO.pend_data, FO.pend_len, &n);
     rc = archive ? fo_save_bytes(&FO.file, archive, n, allow_inplace) : FO_SAVE_WRITE_FAIL;
     free(archive);
-  } else if (FO.sql_db && fo_sql_live()) rc = FO_SAVE_CHANGED;
+  } else if (FO.pend_is_plist == 2) rc = fo_save_cell(&FO.file, (const fo_sql_edit *)FO.pend_data, allow_inplace);
   else if (FO.pend_is_patch) rc = fo_save_patch(&FO.file, FO.pend_off, FO.pend_data, FO.pend_len, allow_inplace);
   else rc = fo_save_bytes(&FO.file, FO.pend_data, FO.pend_len, allow_inplace);
   struct fo_save_res *sr = (struct fo_save_res *)calloc(1, sizeof *sr);
@@ -618,6 +611,7 @@ static void fo_save_prompt(void *ctx) {
   id warning = FO.pend_is_patch ?
     L("Back up the current version and change these bytes? This may invalidate signatures or damage the file.", "备份当前版本并修改这些字节？这可能使签名失效或损坏文件。") :
     L("Back up the current version and replace the original? If backup fails, nothing will be written.", "备份当前版本并覆盖原件？备份失败时不会写入。");
+  if (FO.pend_is_plist == 2) warning = L("Back up the database and change this cell? If backup fails, nothing will be written.", "备份数据库并修改此单元格？备份失败时不会写入。");
   if (FO.member) warning = L("Replace this text entry in the original archive after backup? Editing a signed package may invalidate its signature.", "备份后替换原压缩包中的文本条目？修改已签名的安装包可能使签名失效。");
   fo_confirm([fo_str(FO.file.orig_path) lastPathComponent], warning, L("Back Up & Save", "备份并保存"), 0, fo_save_authorized, 0);
 }
@@ -651,7 +645,7 @@ static void fo_text_apply_layout(void) {
   [[FO.tv textContainer] setSize:(fo_size){ FO.wrap ? (b.size.x > 100 ? b.size.x : 360) : 1000000.0, 10000000.0 }];
 }
 
-static void fo_load_text_chunk(int64_t off, int enc_hint);
+static void fo_load_text_chunk(int64_t off, int enc_hint, int aligned);
 
 
 static void fo_act_find_cb(const char *q, void *ctx) {
@@ -778,7 +772,7 @@ static void fo_act_text_page(struct fo_blk *b, id act) {
   else if (b->tag == 1) next = FO.text_off > 65536 ? FO.text_off - 65536 : 0;
   else if (b->tag == 2) next = FO.text_off + (int64_t)FO.text_used;
   else next = fo_tail_offset(FO.file.st.size, 65536);
-  fo_load_text_chunk(next, FO.enc);
+  fo_load_text_chunk(next, FO.enc, b->tag == 2);
 }
 static void fo_act_switch_hex(struct fo_blk *b, id act) {
   (void)b; (void)act;
@@ -905,10 +899,10 @@ static void fo_text_done_main(void *x) {
   free(r);
 }
 
-struct fo_text_req { int64_t off; int enc_hint; };
+struct fo_text_req { int64_t off; int enc_hint, aligned; }; // aligned: off is known to be the start of a character
 static void fo_text_bg(void *x) {
   struct fo_text_req *req = (struct fo_text_req *)x;
-  int64_t off = req->off; int enc_hint = req->enc_hint;
+  int64_t off = req->off; int enc_hint = req->enc_hint, aligned = req->aligned;
   free(req);
   id pool = [C(NSAutoreleasePool) new];
   struct fo_text_res *r = (struct fo_text_res *)calloc(1, sizeof *r);
@@ -919,20 +913,32 @@ static void fo_text_bg(void *x) {
   size_t len = (big && sz - off > 65536) ? 65536 : (size_t)(sz - off);
   uint8_t *buf = (uint8_t *)malloc(len ? len : 1);
   if (buf && (!len || pread(FO.file.fd, buf, len, off) == (long)len)) {
-    int bom = 0, enc = enc_hint;
-    if (!enc) enc = fo_text_encoding(buf, len, &bom);
-    else if (off == 0) (void)fo_text_encoding(buf, len, &bom);
-    id s = 0;
-    size_t used = len;
-    if (enc != FO_ENC_BIN) {
-      for (int trim = 0; trim <= (big && sz - off > (int64_t)len ? 3 : 0) && trim < (int)len; ++trim) {
-        used = len - (size_t)trim;
-        if (used < (size_t)bom) break;
-        s = [[C(NSString) alloc] initWithBytes:buf + bom length:used - (size_t)bom encoding:fo_ns_enc(enc)];
-        if (s) break;
-      }
-      if (!len) s = [@"" retain];
+    int bom = 0, enc = enc_hint, more = sz - off > (int64_t)len;
+    size_t lead = 0, used = len;
+    id s = len ? 0 : [@"" retain];
+    if (off == 0) {
+      int e = fo_text_encoding(buf, len, more, &bom);
+      if (!enc) enc = e;
+    } else if (!enc) {
+      uint8_t head[4096];
+      long hn = pread(FO.file.fd, head, sizeof head, 0);
+      int e = hn > 0 ? fo_text_encoding(head, (size_t)hn, 1, 0) : FO_ENC_BIN;
+      if (e == FO_ENC_UTF16LE || e == FO_ENC_UTF16BE) enc = e;
     }
+    // If the known encoding does not fit this part, detect it again.
+    for (int pass = 0; pass < 2 && !s && len; ++pass) {
+      if (pass) enc = FO_ENC_BIN;
+      if (off && !aligned) enc = fo_text_chunk(buf, len, off, enc, more, &lead);
+      else if (pass) enc = fo_text_encoding(buf, len, more, &bom);
+      if (enc == FO_ENC_BIN) continue;
+      size_t skip = lead + (size_t)bom;
+      for (size_t trim = 0; trim <= (more ? 3 : 0) && trim + skip <= len && !s; ++trim) {
+        used = len - trim;
+        s = [[C(NSString) alloc] initWithBytes:buf + skip length:used - skip encoding:fo_ns_enc(enc)];
+      }
+    }
+    off += (int64_t)lead;
+    used -= lead;
     if (s) {
       r->ok = 1; r->enc = enc; r->bom_len = bom; r->big = big; r->off = off; r->used = used;
       if (bom > 0 && bom <= 4) memcpy(r->bom, buf, (size_t)bom);
@@ -949,11 +955,11 @@ static void fo_text_bg(void *x) {
   [pool release];
   dispatch_async_f(dispatch_get_main_queue(), r, fo_text_done_main);
 }
-static void fo_load_text_chunk(int64_t off, int enc_hint) {
+static void fo_load_text_chunk(int64_t off, int enc_hint, int aligned) {
   fo_set_busy(1);
   struct fo_text_req *req = (struct fo_text_req *)calloc(1, sizeof *req);
   if (!req) return;
-  req->off = off; req->enc_hint = enc_hint;
+  req->off = off; req->enc_hint = enc_hint; req->aligned = aligned;
   dispatch_async_f(dispatch_get_global_queue(0, 0), req, fo_text_bg);
 }
 

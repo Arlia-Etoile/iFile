@@ -16,11 +16,11 @@ static int transfer(int output, void *data, size_t n) {
   }
   return 1;
 }
-int main(void) {
+int main(int argc, char **argv) {
   size_t hdr[2], len = 0;
   if (!transfer(0, hdr, sizeof hdr) || !hdr[0] || !hdr[1] ||
       hdr[0] > 48 * FO_MB || hdr[1] > 48 * FO_MB) return FO_ARC_ERR;
-  void *h = dlopen("/var/jb/usr/lib/libzstd.1.dylib", 1);
+  void *h = argc > 1 ? dlopen(argv[1], 1) : 0; // the jailbreak's own
   if (!h) return FO_ARC_UNSUPPORTED;
   uint8_t *in = malloc(hdr[0]), *out = 0;
   if (!in || !transfer(0, in, hdr[0])) return FO_ARC_ERR;

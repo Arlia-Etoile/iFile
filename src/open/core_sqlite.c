@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core_sqlite.h"
+#include "core_text.h"
 #ifdef FO_HOST_LIBC
 #include <dlfcn.h>
 #else
@@ -150,6 +151,10 @@ typedef struct sqlite3_stmt sqlite3_stmt;
 static struct {
   int tried, ok;
   int (*bind_text)(sqlite3_stmt *, int, const char *, int, void (*)(void *));
+  int (*bind_int64)(sqlite3_stmt *, int, int64_t);
+  int (*bind_double)(sqlite3_stmt *, int, double);
+  int (*bind_null)(sqlite3_stmt *, int);
+  int (*file_control)(sqlite3 *, const char *, int, void *);
   int (*changes)(sqlite3 *);
   int (*open_v2)(const char *, sqlite3 **, int, const char *);
   int (*close_v2)(sqlite3 *);
@@ -180,6 +185,10 @@ static int sq_load(void) {
 #endif
   if (!h) return 0;
   SQ.bind_text = dlsym(h, "sqlite3_bind_text");
+  SQ.bind_int64 = dlsym(h, "sqlite3_bind_int64");
+  SQ.bind_double = dlsym(h, "sqlite3_bind_double");
+  SQ.bind_null = dlsym(h, "sqlite3_bind_null");
+  SQ.file_control = dlsym(h, "sqlite3_file_control");
   SQ.changes = dlsym(h, "sqlite3_changes");
   SQ.open_v2 = (int (*)(const char *, sqlite3 **, int, const char *))dlsym(h, "sqlite3_open_v2");
   SQ.close_v2 = (int (*)(sqlite3 *))dlsym(h, "sqlite3_close_v2");
@@ -352,6 +361,7 @@ static int run_stmt(int rowids, fo_sql_db *db, const char *sql, int max_rows, fo
         c->type = FO_SQL_TEXT;
         const char *tx = (const char *)SQ.column_text(st, i);
         c->text = dup_str(tx, 8192);
+        c->partial = !c->text || strlen(c->text) != (size_t)SQ.column_bytes(st, i);
       } else if (t == 4) { // SQLITE_BLOB
         c->type = FO_SQL_BLOB;
         int bl = SQ.column_bytes(st, i);
@@ -418,22 +428,75 @@ void fo_sql_free_rows(fo_sql_rows *r) {
   memset(r, 0, sizeof *r);
 }
 
-int fo_sql_change_copy(const char *path, const char *table, const char *column, int64_t rowid, const char *value) {
+int fo_sql_type_for(fo_sql_type old, const char *value, fo_sql_type *out) {
+  int64_t i; uint64_t u; double d;
+  *out = old == FO_SQL_NULL ? FO_SQL_TEXT : old; // the column's declared type still turns text into a number
+  if (*out == FO_SQL_TEXT) return 1;
+  if (old == FO_SQL_INT && fo_parse_int(value, &i, &u) == 1) return 1;
+  *out = FO_SQL_FLOAT;
+  return old != FO_SQL_BLOB && fo_parse_real(value, &d) && (old == FO_SQL_FLOAT || strpbrk(value, ".eE"));
+}
+
+static fo_sql_rc sq_exec(sqlite3 *h, const char *sql) {
+  int rc = SQ.exec(h, sql, 0, 0, 0) & 255;
+  return !rc ? FO_SQL_DONE : rc == 5 || rc == 6 ? FO_SQL_BUSY : FO_SQL_FAILED; // SQLITE_BUSY, SQLITE_LOCKED
+}
+
+static sqlite3 *sq_open_exclusive(const char *path, fo_sql_rc *rc) {
+  sqlite3 *h = 0;
+  *rc = FO_SQL_FAILED;
+  if (!path || !sq_load() || !SQ.exec) return 0;
+  if (!SQ.open_v2(path, &h, 2, 0)) {
+    int keep = 0;
+    *rc = sq_exec(h, "PRAGMA busy_timeout=800; PRAGMA locking_mode=EXCLUSIVE; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON;");
+    if (SQ.file_control) SQ.file_control(h, 0, 10, &keep); // SQLITE_FCNTL_PERSIST_WAL: leave no -wal behind
+    if (*rc == FO_SQL_DONE) *rc = sq_exec(h, "BEGIN EXCLUSIVE");
+    if (*rc == FO_SQL_DONE) return h;
+  }
+  if (h) SQ.close_v2(h);
+  return 0;
+}
+
+int fo_sql_lock(const char *path, fo_sql_db **out) {
+  fo_sql_rc rc;
+  *out = 0;
+  sqlite3 *h = sq_open_exclusive(path, &rc);
+  if (!h) return rc != FO_SQL_BUSY;
+  if (!(*out = calloc(1, sizeof **out))) { SQ.close_v2(h); return 0; }
+  (*out)->h = h;
+  return 1;
+}
+
+void fo_sql_unlock(fo_sql_db *db) {
+  if (!db) return;
+  sq_exec(db->h, "ROLLBACK");
+  fo_sql_close(db);
+}
+
+fo_sql_rc fo_sql_change_cell(const char *path, const fo_sql_edit *e, int (*same)(void *), void *ctx) {
   char t[1024], col[1024], sql[2304];
-  if (!sq_load() || !SQ.exec || !SQ.changes || !SQ.bind_text || !path || !value ||
-      !fo_sqlite_quote_ident(table, t, sizeof t) || !fo_sqlite_quote_ident(column, col, sizeof col)) return 0;
-  sqlite3 *db = 0;
+  int64_t i = 0; uint64_t u; double d = 0;
+  fo_sql_rc rc;
+  if (!sq_load() || !SQ.changes || !SQ.bind_text || !SQ.bind_int64 || !SQ.bind_double || !SQ.bind_null ||
+      !fo_sqlite_quote_ident(e->table, t, sizeof t) || !fo_sqlite_quote_ident(e->column, col, sizeof col)) return FO_SQL_FAILED;
+  if ((e->type == FO_SQL_INT && fo_parse_int(e->value, &i, &u) != 1) ||
+      (e->type == FO_SQL_FLOAT && !fo_parse_real(e->value, &d)) || e->type == FO_SQL_BLOB) return FO_SQL_FAILED;
+  sqlite3 *h = sq_open_exclusive(path, &rc);
+  if (!h) return rc;
   sqlite3_stmt *st = 0;
-  int ok = 0;
-  if (SQ.open_v2(path, &db, 2, 0)) goto done;
-  if (SQ.exec(db, "PRAGMA trusted_schema=OFF; PRAGMA journal_mode=MEMORY; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE;", 0, 0, 0)) goto done;
-  snprintf(sql, sizeof sql, "UPDATE %s SET %s=?1 WHERE _rowid_=%lld", t, col, (long long)rowid);
-  if (SQ.prepare_v2(db, sql, -1, &st, 0) || !st || SQ.bind_text(st, 1, value, -1, 0) ||
-      SQ.step(st) != 101 || SQ.changes(db) != 1) goto done;
+  if (same && !same(ctx)) { rc = FO_SQL_CHANGED; goto done; }
+  rc = FO_SQL_FAILED;
+  snprintf(sql, sizeof sql, "UPDATE %s SET %s=?1 WHERE _rowid_=%lld", t, col, (long long)e->rowid);
+  if (SQ.prepare_v2(h, sql, -1, &st, 0) || !st) goto done;
+  if (e->type == FO_SQL_INT ? SQ.bind_int64(st, 1, i) : e->type == FO_SQL_FLOAT ? SQ.bind_double(st, 1, d)
+      : e->type == FO_SQL_NULL ? SQ.bind_null(st, 1) : SQ.bind_text(st, 1, e->value, -1, 0)) goto done;
+  if (SQ.step(st) != 101 || SQ.changes(h) != 1) goto done;
   SQ.finalize(st); st = 0;
-  ok = !SQ.exec(db, "COMMIT", 0, 0, 0);
+  rc = sq_exec(h, "COMMIT");
+  if (rc == FO_SQL_DONE) sq_exec(h, "PRAGMA wal_checkpoint(TRUNCATE)");
 done:
   if (st) SQ.finalize(st);
-  if (db) SQ.close_v2(db);
-  return ok;
+  if (rc != FO_SQL_DONE) sq_exec(h, "ROLLBACK");
+  SQ.close_v2(h);
+  return rc;
 }

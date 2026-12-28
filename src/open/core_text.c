@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "core_text.h"
 
-static int is_gb18030_valid(const uint8_t *p, size_t n) {
+static int is_gb18030_valid(const uint8_t *p, size_t n, int partial) {
   size_t i = 0, ctrl = 0;
   while (i < n) {
     uint8_t c = p[i];
@@ -13,14 +13,17 @@ static int is_gb18030_valid(const uint8_t *p, size_t n) {
       continue;
     }
     if (c >= 0x81 && c <= 0xfe) {
-      if (i + 1 >= n) return 0;
+      if (i + 1 >= n) { if (partial) break; return 0; }
       uint8_t b2 = p[i + 1];
       if ((b2 >= 0x40 && b2 <= 0x7e) || (b2 >= 0x80 && b2 <= 0xfe)) {
         i += 2;
         continue;
       }
       if (b2 >= 0x30 && b2 <= 0x39) {
-        if (i + 3 >= n) return 0;
+        if (i + 3 >= n) {
+          if (partial && (i + 2 >= n || (p[i + 2] >= 0x81 && p[i + 2] <= 0xfe))) break;
+          return 0;
+        }
         uint8_t b3 = p[i + 2], b4 = p[i + 3];
         if (b3 >= 0x81 && b3 <= 0xfe && b4 >= 0x30 && b4 <= 0x39) {
           i += 4;
@@ -34,7 +37,7 @@ static int is_gb18030_valid(const uint8_t *p, size_t n) {
   return n == 0 || ctrl * 20 <= n;
 }
 
-int fo_text_encoding(const uint8_t *p, size_t n, int *bom_len) {
+int fo_text_encoding(const uint8_t *p, size_t n, int partial, int *bom_len) {
   if (bom_len) *bom_len = 0;
   if (!p || !n) return FO_ENC_UTF8;
   if (n >= 3 && !memcmp(p, "\xef\xbb\xbf", 3)) {
@@ -52,8 +55,8 @@ int fo_text_encoding(const uint8_t *p, size_t n, int *bom_len) {
     else if (c < 0x20 && c != '\t' && c != '\n' && c != '\r' && c != '\f' && c != '\v' && c != 0x1b)
       ctrl++;
   }
-  if (n >= 2 && (n & 1) == 0 && odd_nul > n / 5 && !even_nul) return FO_ENC_UTF16LE;
-  if (n >= 2 && (n & 1) == 0 && even_nul > n / 5 && !odd_nul) return FO_ENC_UTF16BE;
+  if (n >= 2 && (partial || (n & 1) == 0) && odd_nul > n / 5 && !even_nul) return FO_ENC_UTF16LE;
+  if (n >= 2 && (partial || (n & 1) == 0) && even_nul > n / 5 && !odd_nul) return FO_ENC_UTF16BE;
   if (odd_nul + even_nul > 0) return FO_ENC_BIN;
 
   int utf8_ok = 1;
@@ -62,7 +65,11 @@ int fo_text_encoding(const uint8_t *p, size_t n, int *bom_len) {
     if (c < 0x80) continue;
     if (c < 0xc2 || c > 0xf4) { utf8_ok = 0; break; }
     int k = c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3;
-    if (n - i < (size_t)k) { utf8_ok = 0; break; }
+    if (n - i < (size_t)k) {
+      if (!partial) { utf8_ok = 0; break; }
+      k = (int)(n - i);
+      if (!k) break;
+    }
     if ((c == 0xe0 && p[i] < 0xa0) || (c == 0xed && p[i] >= 0xa0) ||
         (c == 0xf0 && p[i] < 0x90) || (c == 0xf4 && p[i] >= 0x90)) {
       utf8_ok = 0; break;
@@ -73,7 +80,84 @@ int fo_text_encoding(const uint8_t *p, size_t n, int *bom_len) {
     if (!utf8_ok) break;
   }
   if (utf8_ok) return (ctrl * 20 <= n) ? FO_ENC_UTF8 : FO_ENC_BIN;
-  return is_gb18030_valid(p, n) ? FO_ENC_GB18030 : FO_ENC_BIN;
+  return is_gb18030_valid(p, n, partial) ? FO_ENC_GB18030 : FO_ENC_BIN;
+}
+
+int fo_text_chunk(const uint8_t *p, size_t n, int64_t off, int enc, int more, size_t *lead) {
+  size_t odd = (size_t)(off & 1), near = n < 4096 ? n : 4096;
+  *lead = 0;
+  if (!enc && n > odd) {
+    int e = fo_text_encoding(p + odd, n - odd, more, 0);
+    if (e == FO_ENC_UTF16LE || e == FO_ENC_UTF16BE) enc = e;
+  }
+  if (enc == FO_ENC_UTF16LE || enc == FO_ENC_UTF16BE) {
+    size_t hi = enc == FO_ENC_UTF16LE;
+    for (size_t i = odd; i + 3 < near; i += 2)
+      if (p[i + !hi] == '\n' && !p[i + hi]) { *lead = i + 2; return enc; }
+    if (odd + 1 < n && (p[odd + hi] & 0xfc) == 0xdc) odd += 2; // second half of a surrogate pair
+    *lead = odd < n ? odd : n;
+    return enc;
+  }
+  size_t s = 0;
+  while (s + 1 < near && p[s] != '\n') s++;
+  if (s + 1 < near) {
+    *lead = ++s;
+    return enc ? enc : fo_text_encoding(p + s, n - s, more, 0);
+  }
+  if (enc != FO_ENC_GB18030) {
+    for (s = 0; s < 3 && s < n && (p[s] & 0xc0) == 0x80;) s++;
+    if (enc || fo_text_encoding(p + s, n - s, more, 0) == FO_ENC_UTF8) { *lead = s; return FO_ENC_UTF8; }
+  }
+  for (s = 0; s < 4 && s < n; ++s)
+    if (is_gb18030_valid(p + s, n - s, more)) { *lead = s; return FO_ENC_GB18030; }
+  return enc;
+}
+
+int fo_parse_int(const char *s, int64_t *v, uint64_t *u) {
+  int neg = *s == '-';
+  uint64_t x = 0;
+  if (*s == '-' || *s == '+') s++;
+  if (!*s) return 0;
+  for (; *s; ++s) {
+    if (*s < '0' || *s > '9') return 0;
+    uint64_t d = (uint64_t)(*s - '0');
+    if (x > (UINT64_MAX - d) / 10) return 0;
+    x = x * 10 + d;
+  }
+  if (neg ? x > (uint64_t)INT64_MAX + 1 : x > INT64_MAX) {
+    if (neg) return 0;
+    *u = x;
+    return 2;
+  }
+  *v = neg ? (int64_t)(0 - x) : (int64_t)x;
+  return 1;
+}
+
+int fo_parse_real(const char *s, double *v) {
+  if (!*s) return 0;
+  for (const char *p = s; *p; ++p)
+    if ((*p < '0' || *p > '9') && *p != '.' && *p != '-' && *p != '+' && *p != 'e' && *p != 'E') return 0;
+  char *end = 0;
+  *v = strtod(s, &end);
+  return end != s && !*end && *v - *v == 0; // not infinite
+}
+
+int fo_field_same(const char *typed, const char *filled) {
+  if (!strcmp(typed, filled)) return 1;
+  for (int mode = 0; mode < 3; ++mode) { // breaks dropped, each one a space, CRLF as one space
+    const char *t = typed, *f = filled;
+    for (; *f; ++f) {
+      char c = *f;
+      if (c == '\n' || c == '\r') {
+        if (!mode || (mode == 2 && c == '\r' && f[1] == '\n')) continue;
+        c = ' ';
+      }
+      if (*t != c) break;
+      t++;
+    }
+    if (!*f && !*t) return 1;
+  }
+  return 0;
 }
 
 int fo_text_newline(const char *s, size_t n) {

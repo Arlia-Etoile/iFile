@@ -29,7 +29,7 @@ Ivar class_getInstanceVariable(Class, const char *);
 -(id)stringWithUTF8String:(const char *)s; -(id)initWithBytes:(const void *)p length:(unsigned long)n encoding:(unsigned long)e;
 -(id)dataUsingEncoding:(unsigned long)e; -(unsigned long)length; -(BOOL)hasPrefix:(id)s; -(id)lastPathComponent;
 -(id)stringByAppendingString:(id)s; -(BOOL)containsString:(id)s; -(id)preferredLanguages;
--(id)numberWithInteger:(long)n; -(id)numberWithLongLong:(long long)n; -(id)numberWithBool:(BOOL)b; -(id)numberWithDouble:(double)d;
+-(id)numberWithInteger:(long)n; -(id)numberWithLongLong:(long long)n; -(id)numberWithUnsignedLongLong:(unsigned long long)n; -(id)numberWithBool:(BOOL)b; -(id)numberWithDouble:(double)d;
 -(long)integerValue; -(long long)longLongValue; -(BOOL)boolValue; -(id)stringValue;
 -(id)array; -(id)arrayWithArray:(id)a; -(id)arrayWithObject:(id)a; -(id)firstObject;
 -(void)addObject:(id)o; -(void)removeObjectAtIndex:(unsigned long)i; -(void)replaceObjectAtIndex:(unsigned long)i withObject:(id)o;

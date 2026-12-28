@@ -25,7 +25,9 @@ int strncmp(const char *, const char *, size_t);
 char *strchr(const char *, int);
 char *strrchr(const char *, int);
 char *strstr(const char *, const char *);
+char *strpbrk(const char *, const char *);
 size_t strlen(const char *);
+double strtod(const char *, char **);
 int snprintf(char *, size_t, const char *, ...);
 int vsnprintf(char *, size_t, const char *, va_list);
 #else

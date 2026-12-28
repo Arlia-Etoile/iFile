@@ -297,11 +297,13 @@ static fo_arc_status xz_decompress_buf(const uint8_t *in, size_t in_len, size_t 
 #endif
 }
 
+#include "../jbroot.h"
 static void *fo_archive_library(void) {
 #ifdef __APPLE__
   void *h = dlopen("/usr/lib/libarchive.2.dylib", 1);
   if (!h) h = dlopen("/usr/lib/libarchive.dylib", 1);
-  if (!h) h = dlopen("/var/jb/usr/lib/libarchive.13.dylib", 1);
+  char jb[1100];
+  if (!h) h = dlopen(jb_path("/usr/lib/libarchive.13.dylib", jb, sizeof jb), 1);
   return h;
 #else
   return dlopen("libarchive.so.13", 1);
@@ -357,7 +359,8 @@ static fo_arc_status zstd_decode(const uint8_t *in, size_t n, size_t limit, uint
 #ifdef __APPLE__
   void *h = dlopen("/usr/lib/libzstd.1.dylib", 1);
   if (!h) h = dlopen("/usr/lib/libzstd.dylib", 1);
-  if (!h) h = dlopen("/var/jb/usr/lib/libzstd.1.dylib", 1);
+  char jb[1100];
+  if (!h) h = dlopen(jb_path("/usr/lib/libzstd.1.dylib", jb, sizeof jb), 1);
 #else
   void *h = dlopen("libzstd.so.1", 1);
 #endif
@@ -422,6 +425,7 @@ static fo_arc_status parse_zip(const uint8_t *b, size_t n, fo_arc_fmt fmt, fo_ar
   for (uint32_t k = 0; k < cd_entries && pos + 46 <= cd_end; ++k) {
     if (memcmp(b + pos, "PK\x01\x02", 4)) break;
     uint16_t method = fo_le16(b + pos + 10);
+    uint32_t crc = fo_le32(b + pos + 16);
     uint32_t csize = fo_le32(b + pos + 20);
     uint32_t usize = fo_le32(b + pos + 24);
     uint16_t nlen = fo_le16(b + pos + 28);
@@ -444,7 +448,7 @@ static fo_arc_status parse_zip(const uint8_t *b, size_t n, fo_arc_fmt fmt, fo_ar
         e.path = (char *)malloc(sl + 1);
         if (e.path) {
           memcpy(e.path, clean, sl + 1);
-          e.size = usize; e.csize = csize; e.offset = lhoff; e.method = method;
+          e.size = usize; e.csize = csize; e.offset = lhoff; e.method = method; e.crc = crc;
           e.is_dir = (uint8_t)is_dir; e.is_link = (uint8_t)is_link;
           e.mode = fo_arc_safe_mode(unix_mode, is_dir);
           if (!push_entry(out, &cap, &e)) { free(e.path); break; }
@@ -786,6 +790,16 @@ void fo_arc_free(fo_arc_list *list) {
   memset(list, 0, sizeof *list);
 }
 
+static uint32_t arc_crc(const uint8_t *p, size_t n) {
+  uint32_t t[256], v = 0xffffffffu;
+  for (uint32_t i = 0; i < 256; ++i) {
+    t[i] = i;
+    for (int k = 0; k < 8; ++k) t[i] = (t[i] >> 1) ^ ((t[i] & 1) ? 0xedb88320u : 0);
+  }
+  while (n--) v = (v >> 8) ^ t[(v ^ *p++) & 255];
+  return ~v;
+}
+
 fo_arc_status fo_arc_extract_entry(const uint8_t *src, size_t src_len, const fo_arc_list *list,
                                    size_t index, size_t max_bytes, uint8_t **out_buf, size_t *out_len) {
   if (!list || index >= list->count || !out_buf || !out_len) return FO_ARC_ERR;
@@ -808,7 +822,7 @@ fo_arc_status fo_arc_extract_entry(const uint8_t *src, size_t src_len, const fo_
         fo_add_ov(data_off, (size_t)e->csize, &data_end) || data_end > blen)
       return FO_ARC_ERR;
     if (e->method == 0) {
-      if (e->csize != e->size) return FO_ARC_ERR;
+      if (e->csize != e->size || arc_crc(base + data_off, (size_t)e->size) != e->crc) return FO_ARC_ERR;
       uint8_t *r = (uint8_t *)malloc((size_t)e->size + 1);
       if (!r) return FO_ARC_ERR;
       if (e->size) memcpy(r, base + data_off, (size_t)e->size);
@@ -817,7 +831,14 @@ fo_arc_status fo_arc_extract_entry(const uint8_t *src, size_t src_len, const fo_
       return FO_ARC_OK;
     }
     if (e->method == 8) {
-      return zlib_inflate_buf(base + data_off, (size_t)e->csize, -15, max_bytes, out_buf, out_len);
+      // One byte more than declared: enough to see that an entry is larger than it says.
+      fo_arc_status st = zlib_inflate_buf(base + data_off, (size_t)e->csize, -15, (size_t)e->size + 1, out_buf, out_len);
+      if (st == FO_ARC_TOO_LARGE) return FO_ARC_ERR;
+      if (st == FO_ARC_OK && (*out_len != e->size || arc_crc(*out_buf, *out_len) != e->crc)) {
+        free(*out_buf); *out_buf = 0; *out_len = 0;
+        return FO_ARC_ERR;
+      }
+      return st;
     }
     return FO_ARC_UNSUPPORTED;
   }
@@ -924,6 +945,7 @@ fo_arc_status fo_arc_extract_to_dir(const uint8_t *src, size_t src_len, const fo
     }
     uint8_t *data = 0; size_t dlen = 0;
     fo_arc_status es = fo_arc_extract_entry(src, src_len, list, i, 32 * FO_MB, &data, &dlen);
+    if (es == FO_ARC_OK && dlen > ARC_MAX_EXTRACT_TOTAL - written_total) { free(data); es = FO_ARC_TOO_LARGE; }
     if (es != FO_ARC_OK) {
       close(fd); unlinkat(dfd, target, 0); close(dfd);
       final_st = es; break;
@@ -953,14 +975,6 @@ fo_arc_status fo_arc_extract_to_dir(const uint8_t *src, size_t src_len, const fo
 
 static void arc_put32(uint8_t *p, uint32_t v) {
   for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i));
-}
-static uint32_t arc_crc(const uint8_t *p, size_t n) {
-  uint32_t v = 0xffffffffu;
-  while (n--) {
-    v ^= *p++;
-    for (int i = 0; i < 8; ++i) v = (v >> 1) ^ ((v & 1) ? 0xedb88320u : 0);
-  }
-  return ~v;
 }
 
 // Replace a regular member, keeping sibling payloads and metadata byte-for-byte.

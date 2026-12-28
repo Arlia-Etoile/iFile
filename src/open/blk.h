@@ -22,13 +22,13 @@ static inline void fo_fill_blk(struct fo_blk *b, void *fn, void *ctx, long tag) 
   b->ctx = ctx;
   b->tag = tag;
   void *p = fn;
-  __asm__("pacia %0, %1" : "+r"(p) : "r"(&b->run));
+  PAC("pacia %0, %1" : "+r"(p) : "r"(&b->run));
   b->run = p;
 }
 
 static inline id fo_call_blk1(id blk, id arg) {
   void *p = ((struct fo_blk *)blk)->run;
-  __asm__("xpaci %0" : "+r"(p));
+  PAC("xpaci %0" : "+r"(p));
   return ((id (*)(id, id))p)(blk, arg);
 }
 

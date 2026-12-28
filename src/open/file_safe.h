@@ -26,6 +26,7 @@ int stat(const char *, struct fo_stat64 *);
 int fsync(int);
 int ftruncate(int, long long);
 int fcopyfile(int, int, void *, unsigned);
+int futimes(int, const void *);
 int unlinkat(int, const char *, int);
 int renameat(int, const char *, int, const char *);
 int mkdir(const char *, unsigned short);
@@ -85,7 +86,9 @@ typedef enum {
   FO_SAVE_NEED_INPLACE_META = 5,
   FO_SAVE_WRITE_FAIL = 6,
   FO_SAVE_RESTORED = 7,
-  FO_SAVE_RESTORE_FAIL = 8
+  FO_SAVE_RESTORE_FAIL = 8,
+  FO_SAVE_BUSY = 9,
+  FO_SAVE_REFUSED = 10
 } fo_save_rc;
 
 typedef struct {
@@ -138,7 +141,7 @@ static int fo_is_protected_path(const char *real_p) {
   // Also protect system/sensitive areas outside /private/var/mobile, /private/var/containers, Android
   if (under(low, "/private/var/keychains") || under(low, "/private/var/keybags") ||
       under(low, "/private/var/db") || under(low, "/private/var/jb") ||
-      under(low, "/private/var/preferences") || under(low, "/private/var/root"))
+      under(low, "/private/var/preferences") || under(low, "/private/var/root") || strstr(low, "/.jbroot"))
     return 1;
   if (!(under(low, "/private/var/mobile") || under(low, "/private/var/containers") ||
         under(low, "/private/var/tmp") || under(low, ANDROID)))
@@ -209,16 +212,18 @@ static int fo_write_all(int fd, const uint8_t *p, size_t n) {
   return 1;
 }
 
-// First-save backup in $HOME/Library/Caches/iDroidFileOpenBackups (max 8 files, max 64 MB; evicts oldest when full).
+// First-save backup in $HOME/Library/Application Support/iDroidFileOpenBackups (max 8 files, max 64 MB; evicts oldest when full).
 static int fo_ensure_backup(fo_file *f) {
   if (f->backed) return 1;
   if (f->st.size > 32 * (long long)FO_MB) return 0;
   const char *home = getenv("HOME");
   if (!home || strlen(home) > 700) return 0;
-  char cdir[900], bdir[960];
-  snprintf(cdir, sizeof cdir, "%s/Library/Caches", home);
+  char cdir[900], bdir[960], was[960];
+  snprintf(cdir, sizeof cdir, "%s/Library/Application Support", home);
   mkdir(cdir, 0755);
   snprintf(bdir, sizeof bdir, "%s/iDroidFileOpenBackups", cdir);
+  snprintf(was, sizeof was, "%s/Library/Caches/iDroidFileOpenBackups", home);
+  renameat(-2, was, -2, bdir); // iOS may empty Caches
   mkdir(bdir, 0700);
   char rbdir[1024];
   if (!realpath(bdir, rbdir)) return 0;
@@ -278,7 +283,7 @@ static int fo_pwrite_all(int fd, const uint8_t *p, size_t n, long long off) {
   }
   return 1;
 }
-static fo_save_rc fo_inplace(fo_file *f, int fd, const uint8_t *data, size_t len, long long off, int resize) {
+static fo_save_rc fo_overwrite(fo_file *f, int fd, const uint8_t *data, size_t len, long long off, int resize) {
   struct fo_stat64 cur;
   size_t before = resize ? (size_t)f->st.size : len;
   uint8_t *undo = malloc(before ? before : 1);
@@ -299,8 +304,60 @@ static fo_save_rc fo_inplace(fo_file *f, int fd, const uint8_t *data, size_t len
   }
 done:
   free(undo);
-  if (close(fd) && result == FO_SAVE_OK) result = FO_SAVE_WRITE_FAIL;
   return result;
+}
+static fo_save_rc fo_inplace(fo_file *f, int fd, const uint8_t *data, size_t len, long long off, int resize) {
+  fo_save_rc rc = fo_overwrite(f, fd, data, len, off, resize);
+  return close(fd) && rc == FO_SAVE_OK ? FO_SAVE_WRITE_FAIL : rc;
+}
+
+static int fo_file_same(void *x) {
+  fo_file *f = x;
+  struct fo_stat64 s;
+  return !lstat(f->real_path, &s) && fo_stat_same(&s, &f->st);
+}
+static int fo_is_db(const fo_file *f) {
+  char h[16];
+  return pread(f->fd, h, 16, 0) == 16 && !memcmp(h, "SQLite format 3", 16);
+}
+static int fo_db_live(const fo_file *f) {
+  static const char *const suffix[] = {"-wal", "-shm", "-journal"};
+  char p[1100]; struct fo_stat64 st;
+  for (int i = 0; i < 3; i++) {
+    snprintf(p, sizeof p, "%s%s", f->real_path, suffix[i]);
+    if (!lstat(p, &st)) return 1;
+  }
+  return 0;
+}
+// A database is never replaced: whoever has it open would keep the old file. It is written in place while SQLite's lock keeps others out.
+static fo_save_rc fo_db_inplace(fo_file *f, int fd, const uint8_t *data, size_t len, long long off, int resize) {
+  fo_sql_db *lock;
+  if (!fo_sql_lock(f->real_path, &lock)) { close(fd); return FO_SAVE_BUSY; }
+  fo_save_rc rc = fo_file_same(f) ? FO_SAVE_OK : FO_SAVE_CHANGED;
+  uint8_t n[4];
+  if (rc == FO_SAVE_OK && lock && !resize) {
+    // The change counter tells connections that are open but idle to drop the pages they remember.
+    if (pread(fd, n, 4, 24) != 4) rc = FO_SAVE_WRITE_FAIL;
+    for (int i = 3; i >= 0 && !++n[i]; --i) {}
+    if (rc == FO_SAVE_OK && (!fo_pwrite_all(fd, n, 4, 24) || fstat(fd, &f->st))) rc = FO_SAVE_WRITE_FAIL;
+  }
+  if (rc == FO_SAVE_OK) rc = fo_overwrite(f, fd, data, len, off, resize);
+  fo_sql_unlock(lock);
+  close(fd); // last: closing any descriptor of the file drops SQLite's locks
+  return rc;
+}
+
+static fo_save_rc fo_save_cell(fo_file *f, const fo_sql_edit *e, int allow_inplace) {
+  if (!f || f->fd < 0 || f->ro != FO_RO_NONE) return FO_SAVE_READONLY;
+  if (!fo_file_same(f)) return FO_SAVE_CHANGED;
+  if (fo_db_live(f)) return FO_SAVE_BUSY;
+  if (f->st.nlink > 1 && !allow_inplace) return FO_SAVE_NEED_INPLACE_LINK;
+  if (!fo_ensure_backup(f)) return FO_SAVE_BACKUP_FAIL;
+  // f->fd stays open: closing any descriptor of the file would drop SQLite's locks.
+  fo_sql_rc rc = fo_sql_change_cell(f->real_path, e, fo_file_same, f);
+  if (rc != FO_SQL_DONE) return rc == FO_SQL_BUSY ? FO_SAVE_BUSY : rc == FO_SQL_CHANGED ? FO_SAVE_CHANGED : FO_SAVE_REFUSED;
+  if (fstat(f->fd, &f->st)) f->ro = FO_RO_PERM;
+  return FO_SAVE_OK;
 }
 
 static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int allow_inplace) {
@@ -311,6 +368,8 @@ static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int
   int same = (fresh.ro == FO_RO_NONE) && fo_stat_same(&f->st, &fresh.st) && !strcmp(f->real_path, fresh.real_path);
   fo_file_close(&fresh);
   if (!same) return FO_SAVE_CHANGED;
+  int db = fo_is_db(f);
+  if (db && fo_db_live(f)) return FO_SAVE_BUSY;
 
   if (f->st.nlink > 1 && !allow_inplace) return FO_SAVE_NEED_INPLACE_LINK;
   if (!fo_ensure_backup(f)) return FO_SAVE_BACKUP_FAIL;
@@ -324,12 +383,12 @@ static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int
   int dfd = fo_dirfd_safe(parent);
   if (dfd < 0) return FO_SAVE_WRITE_FAIL;
 
-  // In-place path (only when user explicitly confirmed after hard-link or metadata-copy warning)
-  if (allow_inplace) {
+  // In-place path (a database, or the user confirmed after a hard-link or metadata-copy warning)
+  if (allow_inplace || db) {
     int wfd = openat(dfd, sl + 1, FO_O_RDWR | FO_O_NOFOLLOW | FO_O_NONBLOCK | FO_O_CLOEXEC);
     close(dfd);
     if (wfd < 0) return FO_SAVE_WRITE_FAIL;
-    return fo_inplace(f, wfd, data, len, 0, 1);
+    return db ? fo_db_inplace(f, wfd, data, len, 0, 1) : fo_inplace(f, wfd, data, len, 0, 1);
   }
 
   // Atomic temp file + fcopyfile(metadata: stat|xattr|acl = 7) + fsync + renameat
@@ -343,7 +402,7 @@ static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int
   }
   struct fo_stat64 ts;
   // COPYFILE_ACL(1) | COPYFILE_STAT(2) | COPYFILE_XATTR(4) = 7
-  if (fcopyfile(f->fd, tfd, 0, 7) || fsync(tfd) || fstat(tfd, &ts) ||
+  if (fcopyfile(f->fd, tfd, 0, 7) || (futimes(tfd, 0), fsync(tfd)) || fstat(tfd, &ts) ||
       ts.uid != f->st.uid || ts.gid != f->st.gid || ts.mode != f->st.mode || ts.size != (long long)len) {
     close(tfd); unlinkat(dfd, tmp, 0); close(dfd);
     return FO_SAVE_NEED_INPLACE_META;
@@ -366,7 +425,8 @@ static fo_save_rc fo_save_bytes(fo_file *f, const uint8_t *data, size_t len, int
 static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, size_t plen_bytes, int allow_inplace) {
   if (!f || f->fd < 0 || f->ro != FO_RO_NONE) return FO_SAVE_READONLY;
   if (!patch || !plen_bytes || off > (uint64_t)f->st.size || plen_bytes > (uint64_t)f->st.size - off) return FO_SAVE_WRITE_FAIL;
-  if (!allow_inplace && f->st.size <= 4 * (long long)FO_MB) {
+  int db = fo_is_db(f);
+  if (!db && !allow_inplace && f->st.size <= 4 * (long long)FO_MB) {
     uint8_t *buf = (uint8_t *)malloc((size_t)f->st.size);
     if (!buf) return FO_SAVE_WRITE_FAIL;
     if (pread(f->fd, buf, (size_t)f->st.size, 0) != f->st.size) { free(buf); return FO_SAVE_WRITE_FAIL; }
@@ -381,6 +441,7 @@ static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, 
   int same = (fresh.ro == FO_RO_NONE) && fo_stat_same(&f->st, &fresh.st) && !strcmp(f->real_path, fresh.real_path);
   fo_file_close(&fresh);
   if (!same) return FO_SAVE_CHANGED;
+  if (db && fo_db_live(f)) return FO_SAVE_BUSY;
   if (f->st.nlink > 1 && !allow_inplace) return FO_SAVE_NEED_INPLACE_LINK;
   if (!fo_ensure_backup(f)) return FO_SAVE_BACKUP_FAIL;
 
@@ -390,11 +451,11 @@ static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, 
   memcpy(parent, f->real_path, pl); parent[pl] = 0;
   int dfd = fo_dirfd_safe(parent);
   if (dfd < 0) return FO_SAVE_WRITE_FAIL;
-  if (allow_inplace) {
+  if (allow_inplace || db) {
     int wfd = openat(dfd, sl + 1, FO_O_RDWR | FO_O_NOFOLLOW | FO_O_NONBLOCK | FO_O_CLOEXEC);
     close(dfd);
     if (wfd < 0) return FO_SAVE_WRITE_FAIL;
-    return fo_inplace(f, wfd, patch, plen_bytes, (long long)off, 0);
+    return db ? fo_db_inplace(f, wfd, patch, plen_bytes, (long long)off, 0) : fo_inplace(f, wfd, patch, plen_bytes, (long long)off, 0);
   }
   char tmp[64]; snprintf(tmp, sizeof tmp, ".fo-%08x%08x", arc4random(), arc4random());
   int tfd = openat(dfd, tmp, FO_O_RDWR | FO_O_CREAT | FO_O_EXCL | FO_O_NOFOLLOW | FO_O_CLOEXEC, 0600);
@@ -412,7 +473,7 @@ static fo_save_rc fo_save_patch(fo_file *f, uint64_t off, const uint8_t *patch, 
     pos += chunk;
   }
   struct fo_stat64 ts;
-  if (!ok || fcopyfile(f->fd, tfd, 0, 7) || fsync(tfd) || fstat(tfd, &ts) || ts.size != f->st.size ||
+  if (!ok || fcopyfile(f->fd, tfd, 0, 7) || (futimes(tfd, 0), fsync(tfd)) || fstat(tfd, &ts) || ts.size != f->st.size ||
       ts.uid != f->st.uid || ts.gid != f->st.gid || ts.mode != f->st.mode) {
     close(tfd); unlinkat(dfd, tmp, 0); close(dfd);
     return ok ? FO_SAVE_NEED_INPLACE_META : FO_SAVE_WRITE_FAIL;

@@ -33,6 +33,7 @@ typedef struct {
   uint64_t size;    // uncompressed size
   uint64_t csize;   // compressed size (0 for tar)
   uint64_t offset;  // local header offset (zip) or payload offset (tar/ar)
+  uint32_t crc;     // zip CRC-32
   uint16_t method;  // zip compression method (0=store, 8=deflate)
   uint16_t mode;    // sanitized POSIX mode (mode & 0777)
   uint8_t is_dir;

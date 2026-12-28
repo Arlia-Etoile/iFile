@@ -95,13 +95,13 @@ static void test_text(void) {
   assert(mixed.len == 12 && !memcmp(mixed.data, "Title2\nA\rB\r\n", 12));
   fo_buf_free(&mixed);
   int bom = 0;
-  assert(fo_text_encoding((const uint8_t *)"\xef\xbb\xbf""hi", 5, &bom) == FO_ENC_UTF8 && bom == 3);
-  assert(fo_text_encoding((const uint8_t *)"\xff\xfe""a\0", 4, &bom) == FO_ENC_UTF16LE && bom == 2);
-  assert(fo_text_encoding((const uint8_t *)"\xfe\xff\0a", 4, &bom) == FO_ENC_UTF16BE && bom == 2);
-  assert(fo_text_encoding((const uint8_t *)"\xe4\xb8\xad\xe6\x96\x87", 6, &bom) == FO_ENC_UTF8 && bom == 0);
-  assert(fo_text_encoding((const uint8_t *)"\xd6\xd0\xce\xc4", 4, &bom) == FO_ENC_GB18030 && bom == 0);
+  assert(fo_text_encoding((const uint8_t *)"\xef\xbb\xbf""hi", 5, 0, &bom) == FO_ENC_UTF8 && bom == 3);
+  assert(fo_text_encoding((const uint8_t *)"\xff\xfe""a\0", 4, 0, &bom) == FO_ENC_UTF16LE && bom == 2);
+  assert(fo_text_encoding((const uint8_t *)"\xfe\xff\0a", 4, 0, &bom) == FO_ENC_UTF16BE && bom == 2);
+  assert(fo_text_encoding((const uint8_t *)"\xe4\xb8\xad\xe6\x96\x87", 6, 0, &bom) == FO_ENC_UTF8 && bom == 0);
+  assert(fo_text_encoding((const uint8_t *)"\xd6\xd0\xce\xc4", 4, 0, &bom) == FO_ENC_GB18030 && bom == 0);
   const uint8_t nul_bin[] = {'a', 0, 'b', 1, 2, 3, 4};
-  assert(fo_text_encoding(nul_bin, sizeof nul_bin, &bom) == FO_ENC_BIN);
+  assert(fo_text_encoding(nul_bin, sizeof nul_bin, 0, &bom) == FO_ENC_BIN);
 
   const char *crlf = "line1\r\nline2\r\nline3";
   assert(fo_text_newline(crlf, strlen(crlf)) == FO_NL_CRLF);
@@ -138,6 +138,71 @@ static void test_text(void) {
   assert(fo_tail_offset(100000, 65536) == 34464);
   assert(fo_tail_offset(100, 65536) == 0);
   printf("test_text OK\n");
+}
+
+static void test_text_parts(void) {
+  // Chinese text, cut at every place: 4096 bytes are what the caller reads of a longer file.
+  static const struct { const char *line; size_t n; int enc; } kinds[] = {
+    {"\xe4\xb8\xad\xe6\x96\x87 log\n", 11, FO_ENC_UTF8},
+    {"\xd6\xd0\xce\xc4 log\n", 9, FO_ENC_GB18030},
+    {"\x81\x30\x81\x30\xd6\xd0\n", 7, FO_ENC_GB18030},
+    {"\xf0\x9f\x98\x80\xe4\xb8\xad", 7, FO_ENC_UTF8},
+    {"\xd6\xd0\xce\xc4\xb9\xfa", 6, FO_ENC_GB18030},
+    {"a\0b\0\n\0", 6, FO_ENC_UTF16LE},
+  };
+  uint8_t buf[9000];
+  for (size_t k = 0; k < sizeof kinds / sizeof *kinds; ++k) {
+    for (size_t i = 0; i < sizeof buf; ++i) buf[i] = (uint8_t)kinds[k].line[i % kinds[k].n];
+    for (size_t shift = 0; shift < kinds[k].n; ++shift) {
+      size_t lead = 0;
+      // From the start, ending anywhere.
+      assert(fo_text_encoding(buf, 4096 + shift, 1, 0) == kinds[k].enc);
+      // Starting anywhere: what follows lead is whole text again.
+      int enc = fo_text_chunk(buf + shift, 5000, (int64_t)shift, 0, 1, &lead);
+      assert(enc == kinds[k].enc && lead < 4096);
+      if (kinds[k].line[kinds[k].n - 1] == '\n') assert((shift + lead) % kinds[k].n == 0);
+      if (enc == FO_ENC_UTF8) assert((buf[shift + lead] & 0xc0) != 0x80);
+      if (enc == FO_ENC_UTF16LE) assert((shift + lead) % 2 == 0);
+      assert(fo_text_chunk(buf + shift, 5000, (int64_t)shift, kinds[k].enc, 1, &lead) == kinds[k].enc);
+    }
+    if (kinds[k].enc != FO_ENC_UTF16LE)
+      for (size_t shift = 0; shift < kinds[k].n; ++shift) {
+        uint8_t h[4096];
+        memset(h, 'a', shift);
+        memcpy(h + shift, buf, sizeof h - shift);
+        assert(fo_detect(h, sizeof h, "conf") == FO_TEXT && fo_detect(h, sizeof h, "log") == FO_LOG);
+        assert(fo_detect(h, sizeof h, "md") == FO_MD);
+        if (shift && kinds[k].enc == FO_ENC_UTF8) { h[0] = '{'; assert(fo_detect(h, sizeof h, "json") == FO_JSON); }
+      }
+  }
+  // Whole files are still judged strictly, and bytes that are wrong before the end always are.
+  assert(fo_text_encoding((const uint8_t *)"a\xe4\xb8", 3, 0, 0) != FO_ENC_UTF8);
+  assert(fo_text_encoding((const uint8_t *)"a\xe4\xb8", 3, 1, 0) == FO_ENC_UTF8);
+  assert(fo_text_encoding((const uint8_t *)"a\xffzzzz", 6, 1, 0) == FO_ENC_BIN);
+  assert(fo_text_encoding((const uint8_t *)"a\xd6", 2, 0, 0) == FO_ENC_BIN);
+  size_t lead = 0;
+  assert(fo_text_chunk((const uint8_t *)"\xb8\xad", 2, 1, FO_ENC_UTF8, 0, &lead) == FO_ENC_UTF8 && lead == 2);
+  assert(fo_text_chunk((const uint8_t *)"\0", 1, 1, FO_ENC_UTF16LE, 0, &lead) == FO_ENC_UTF16LE && lead == 1);
+
+  int64_t v; uint64_t u; double d;
+  assert(fo_parse_int("-9223372036854775808", &v, &u) == 1 && v == INT64_MIN);
+  assert(fo_parse_int("+42", &v, &u) == 1 && v == 42);
+  assert(fo_parse_int("9223372036854775808", &v, &u) == 2 && u == 9223372036854775808ULL);
+  assert(fo_parse_int("18446744073709551615", &v, &u) == 2 && u == UINT64_MAX);
+  static const char *const no_int[] = {"", "-", "abc", "1 ", " 1", "1.0", "0x10", "18446744073709551616", "-9223372036854775809"};
+  for (size_t i = 0; i < sizeof no_int / sizeof *no_int; ++i) assert(!fo_parse_int(no_int[i], &v, &u));
+  assert(fo_parse_real("1.5e-05", &d) && d == 1.5e-05);
+  assert(fo_parse_real("1e-05", &d) && d == 1e-05);
+  assert(fo_parse_real("3", &d) && d == 3.0);
+  assert(fo_parse_real("-.5", &d) && d == -.5);
+  static const char *const no_real[] = {"", ".", "abc", "1.5x", " 1", "1e", "nan", "inf", "0x1p3", "1e999", "1.2.3"};
+  for (size_t i = 0; i < sizeof no_real / sizeof *no_real; ++i) assert(!fo_parse_real(no_real[i], &d));
+
+  assert(fo_field_same("a b", "a b") && fo_field_same("", ""));
+  assert(fo_field_same("a b", "a\nb") && fo_field_same("ab", "a\r\nb") && fo_field_same("a\nb", "a\nb"));
+  assert(fo_field_same("a  b", "a\n b") && fo_field_same("a b", "a\n b") && fo_field_same("a b", "a\r\nb") && fo_field_same("a  b", "a\r\nb"));
+  assert(!fo_field_same("a", "a b") && !fo_field_same("a c", "a\nb") && !fo_field_same("ab ", "ab"));
+  printf("test_text_parts OK\n");
 }
 
 static void test_plist(void) {
@@ -197,6 +262,115 @@ static void test_hex(void) {
   assert(strstr(out.data, "00000100: 41 42 43 00 ff") && strstr(out.data, "|ABC..|"));
   fo_buf_free(&out);
   printf("test_hex OK\n");
+}
+
+static fo_sql_rc change(const char *path, const char *column, int64_t rowid, fo_sql_type type, const char *value) {
+  fo_sql_edit e = {.rowid = rowid, .type = type};
+  snprintf(e.table, sizeof e.table, "items");
+  snprintf(e.column, sizeof e.column, "%s", column);
+  snprintf(e.value, sizeof e.value, "%s", value);
+  return fo_sql_change_cell(path, &e, 0, 0);
+}
+static int not_same(void *x) { ++*(int *)x; return 0; }
+static int count_row(void *x, int n, char **v, char **names) {
+  (void)n; (void)names;
+  snprintf(x, 64, "%s", v[0] ? v[0] : "NULL");
+  return 0;
+}
+
+// Another connection stands for the app that owns the database.
+static void test_sqlite_edit(void) {
+  void *h = dlopen("libsqlite3.so.0", RTLD_LAZY);
+  int (*s_open)(const char *, void **) = dlsym(h, "sqlite3_open");
+  int (*s_exec)(void *, const char *, int (*)(void *, int, char **, char **), void *, char **) = dlsym(h, "sqlite3_exec");
+  int (*s_close)(void *) = dlsym(h, "sqlite3_close");
+  char dir[] = "/tmp/fo_sqe_XXXXXX", path[64], side[80], got[64];
+  assert(mkdtemp(dir));
+  snprintf(path, sizeof path, "%s/a.db", dir);
+
+  fo_sql_type t;
+  assert(fo_sql_type_for(FO_SQL_INT, "6", &t) && t == FO_SQL_INT);
+  assert(fo_sql_type_for(FO_SQL_INT, "6.5", &t) && t == FO_SQL_FLOAT);
+  assert(!fo_sql_type_for(FO_SQL_INT, "", &t) && !fo_sql_type_for(FO_SQL_INT, "abc", &t));
+  assert(!fo_sql_type_for(FO_SQL_INT, "99999999999999999999", &t));
+  assert(fo_sql_type_for(FO_SQL_FLOAT, "3", &t) && t == FO_SQL_FLOAT);
+  assert(!fo_sql_type_for(FO_SQL_FLOAT, "3x", &t) && !fo_sql_type_for(FO_SQL_BLOB, "3", &t));
+  assert(fo_sql_type_for(FO_SQL_TEXT, "12", &t) && t == FO_SQL_TEXT);
+  assert(fo_sql_type_for(FO_SQL_NULL, "12", &t) && t == FO_SQL_TEXT);
+
+  for (int wal = 0; wal < 2; ++wal) {
+    void *app = 0;
+    assert(!s_open(path, &app));
+    assert(!s_exec(app, wal ? "PRAGMA journal_mode=WAL" : "PRAGMA journal_mode=DELETE", 0, 0, 0));
+    assert(!s_exec(app, "CREATE TABLE items(v, i INTEGER, name TEXT NOT NULL); INSERT INTO items VALUES(5, 1, 'x');", 0, 0, 0));
+    if (wal) assert(!s_close(app)); // while it is open, the -wal file refuses the edit earlier
+
+    assert(change(path, "v", 1, FO_SQL_INT, "6") == FO_SQL_DONE);
+    void *q = app;
+    if (wal) assert(!s_open(path, &q));
+    assert(!s_exec(q, "SELECT typeof(v) FROM items WHERE v=6", count_row, got, 0) && !strcmp(got, "integer"));
+    // The app's connection still reaches the file.
+    assert(!s_exec(q, "INSERT INTO items VALUES(7, 2, 'later')", 0, 0, 0));
+    if (wal) assert(!s_close(q));
+    // The viewer has it open too.
+    fo_sql_db *view = 0;
+    assert(fo_sql_open(path, &view, got, sizeof got));
+    assert(change(path, "v", 1, FO_SQL_FLOAT, "1.5e-05") == FO_SQL_DONE);
+    fo_sql_close(view);
+    assert(change(path, "i", 2, FO_SQL_NULL, "") == FO_SQL_DONE);
+    assert(change(path, "name", 1, FO_SQL_NULL, "") == FO_SQL_FAILED); // NOT NULL
+    assert(change(path, "i", 1, FO_SQL_INT, "1x") == FO_SQL_FAILED);
+
+    fo_sql_edit e = {.rowid = 1, .type = FO_SQL_INT, .table = "items", .column = "i", .value = "9"};
+    int asked = 0;
+    assert(fo_sql_change_cell(path, &e, not_same, &asked) == FO_SQL_CHANGED && asked == 1);
+
+    static const char *const suffix[] = {"-wal", "-shm", "-journal"};
+    for (int k = 0; k < 3; ++k) { snprintf(side, sizeof side, "%s%s", path, suffix[k]); assert(access(side, F_OK)); }
+    uint8_t hdr[20];
+    FILE *f = fopen(path, "rb");
+    assert(f && fread(hdr, 1, 20, f) == 20 && !fclose(f));
+    assert(hdr[18] == (wal ? 2 : 1) && hdr[19] == (wal ? 2 : 1));
+
+    if (wal) assert(!s_open(path, &app));
+    assert(!s_exec(app, "SELECT typeof(v)||typeof(i)||(SELECT typeof(i)||count(*) FROM items WHERE v=7) FROM items WHERE _rowid_=1", count_row, got, 0));
+    assert(!strcmp(got, "realintegernull1"));
+
+    // In use: refused, and nothing changes.
+    fo_sql_db *lock = 0;
+    assert(!s_exec(app, "BEGIN; UPDATE items SET i=3 WHERE _rowid_=1;", 0, 0, 0));
+    assert(change(path, "i", 1, FO_SQL_INT, "9") == FO_SQL_BUSY);
+    assert(!fo_sql_lock(path, &lock) && !lock);
+    assert(!s_exec(app, "COMMIT; SELECT i FROM items WHERE _rowid_=1", count_row, got, 0) && !strcmp(got, "3"));
+
+    // While the file is written directly, the app can't get in; afterwards it can.
+    if (wal) { assert(!s_close(app)); }
+    assert(fo_sql_lock(path, &lock) && lock);
+    if (wal) assert(!s_open(path, &app));
+    assert((s_exec(app, "UPDATE items SET i=4", 0, 0, 0) & 255) == 5);
+    // Bytes written meanwhile (here the user version) stay, and SQLite adds nothing of its own. With the change counter
+    // moved on, as fo_db_inplace does, the app's connection sees them.
+    struct stat st1, st2;
+    int fd = open(path, O_RDWR);
+    assert(fd >= 0 && pread(fd, hdr, 4, 24) == 4 && ++hdr[3] && pwrite(fd, hdr, 4, 24) == 4 &&
+           pwrite(fd, "\0\0\0\x2a", 4, 60) == 4 && !fstat(fd, &st1) && !close(fd));
+    fo_sql_unlock(lock);
+    assert(!stat(path, &st2) && st1.st_size == st2.st_size && !memcmp(&st1.st_mtim, &st2.st_mtim, sizeof st1.st_mtim));
+    if (wal) assert(!s_close(app) && !s_open(path, &app));
+    assert(!s_exec(app, "PRAGMA user_version", count_row, got, 0) && !strcmp(got, "42"));
+    assert(!s_exec(app, "UPDATE items SET i=4", 0, 0, 0));
+    assert(!s_close(app));
+    unlink(path);
+  }
+
+  // Has the header but is no database: nobody can have it open, so there is nothing to lock.
+  FILE *f = fopen(path, "wb");
+  assert(f && fwrite("SQLite format 3\0garbage", 1, 24, f) == 24 && !fclose(f));
+  fo_sql_db *lock = 0;
+  assert(fo_sql_lock(path, &lock) && !lock);
+  fo_sql_unlock(lock);
+  unlink(path); rmdir(dir);
+  printf("test_sqlite_edit OK\n");
 }
 
 static void test_sqlite(void) {
@@ -260,8 +434,8 @@ static void test_sqlite(void) {
   assert(access(walp, F_OK) != 0);
   assert(access(shmp, F_OK) != 0);
   chmod(dbp, 0644);
-  assert(fo_sql_change_copy(dbp, "items", "name", 2, "text ' ? @"));
-  assert(!fo_sql_change_copy(dbp, "items", "name", 3, "missing"));
+  assert(change(dbp, "name", 2, FO_SQL_TEXT, "text ' ? @") == FO_SQL_DONE);
+  assert(change(dbp, "name", 3, FO_SQL_TEXT, "missing") == FO_SQL_FAILED);
   assert(fo_sql_open(dbp, &db, err, sizeof err));
   assert(fo_sql_read_page(db, "items", 0, 50, &rows, err, sizeof err));
   assert(!strcmp(rows.cells[1].text, "alpha") && !strcmp(rows.cells[4].text, "text ' ? @"));
@@ -335,6 +509,96 @@ static void test_optional_archives(void) {
   printf("test_optional_archives OK\n");
 }
 
+static uint32_t crc32_of(const uint8_t *p, size_t n) {
+  uint32_t v = 0xffffffffu;
+  while (n--) {
+    v ^= *p++;
+    for (int i = 0; i < 8; ++i) v = (v >> 1) ^ ((v & 1) ? 0xedb88320u : 0);
+  }
+  return ~v;
+}
+static void put32(uint8_t *p, uint32_t v) { for (int i = 0; i < 4; ++i) p[i] = (uint8_t)(v >> (8 * i)); }
+
+struct member { uint8_t *data; size_t csize, size; uint32_t crc; int method; };
+static uint8_t *make_zip(const struct member *m, int count, size_t *len) {
+  size_t total = 22, p = 0;
+  for (int i = 0; i < count; ++i) total += 30 + 46 + 4 + m[i].csize;
+  uint8_t *z = calloc(1, total), *cd = calloc(count, 48);
+  assert(z && cd);
+  for (int i = 0; i < count; ++i) {
+    uint8_t *l = z + p, *c = cd + 48 * i;
+    memcpy(l, "PK\x03\x04", 4); memcpy(c, "PK\x01\x02", 4);
+    l[8] = c[10] = (uint8_t)m[i].method;
+    put32(l + 14, m[i].crc); put32(c + 16, m[i].crc);
+    put32(l + 18, (uint32_t)m[i].csize); put32(c + 20, (uint32_t)m[i].csize);
+    put32(l + 22, (uint32_t)m[i].size); put32(c + 24, (uint32_t)m[i].size);
+    l[26] = c[28] = 2; put32(c + 42, (uint32_t)p);
+    l[30] = c[46] = 'f'; l[31] = c[47] = (uint8_t)('a' + i);
+    memcpy(l + 32, m[i].data, m[i].csize);
+    p += 32 + m[i].csize;
+  }
+  memcpy(z + p, cd, 48 * (size_t)count);
+  uint8_t *e = z + p + 48 * (size_t)count;
+  memcpy(e, "PK\x05\x06", 4);
+  e[8] = e[10] = (uint8_t)count; put32(e + 12, 48 * (uint32_t)count); put32(e + 16, (uint32_t)p);
+  free(cd);
+  *len = p + 48 * (size_t)count + 22;
+  return z;
+}
+
+// Members whose size or checksum is not what the archive says, and archives larger than the limit.
+static void test_archive_limits(void) {
+  // Raw deflate of one member: fixed blocks holding a zero byte and matches of length 258 at distance 1.
+  size_t size = 30u << 20, cap = size / 100, bits = 0;
+  uint8_t *def = calloc(1, cap), *zero = calloc(1, size);
+  assert(def && zero);
+#define BITS(v, n) for (int b_ = 0; b_ < (n); ++b_) { def[bits >> 3] |= (uint8_t)((((unsigned)(v) >> b_) & 1) << (bits & 7)); bits++; }
+#define CODE(v, n) for (int b_ = (n) - 1; b_ >= 0; --b_) { def[bits >> 3] |= (uint8_t)((((unsigned)(v) >> b_) & 1) << (bits & 7)); bits++; }
+  size_t made = 1;
+  BITS(3, 3); CODE(0x30, 8);
+  while (size - made >= 258) { CODE(0xc5, 8); CODE(0, 5); made += 258; }
+  while (made < size) { CODE(0x30, 8); made++; }
+  CODE(0, 7);
+  size_t csize = (bits + 7) / 8;
+  uint32_t crc = crc32_of(zero, size);
+
+  char dir[] = "/tmp/fo_arl_XXXXXX", fp[64];
+  assert(mkdtemp(dir));
+  struct { size_t declared; uint32_t crc; fo_arc_status want; int files; } cases[] = {
+    {1, crc, FO_ARC_ERR, 0}, {size - 1, crc, FO_ARC_ERR, 0}, {size + 1, crc, FO_ARC_ERR, 0},
+    {0, crc, FO_ARC_ERR, 0}, {size, crc ^ 1, FO_ARC_ERR, 0}, {size, crc, FO_ARC_TOO_LARGE, 8},
+  };
+  for (size_t k = 0; k < sizeof cases / sizeof *cases; ++k) {
+    struct member m[12];
+    for (int i = 0; i < 12; ++i) m[i] = (struct member){def, csize, cases[k].declared, cases[k].crc, 8};
+    size_t zlen = 0, ok = 0, skip = 0;
+    uint8_t *z = make_zip(m, 12, &zlen);
+    fo_arc_list list;
+    assert(fo_arc_parse(z, zlen, "zip", &list) == FO_ARC_OK && list.count == 12);
+    assert(fo_arc_extract_to_dir(z, zlen, &list, dir, 0, 0, 0, &ok, &skip) == cases[k].want);
+    assert(ok == (size_t)cases[k].files);
+    int found = 0;
+    for (int i = 0; i < 12; ++i) { snprintf(fp, sizeof fp, "%s/f%c", dir, 'a' + i); found += !unlink(fp); }
+    assert(found == cases[k].files);
+    fo_arc_free(&list); free(z);
+  }
+
+  // Stored and empty members.
+  uint8_t hi[] = "hi", none[] = {3, 0};
+  struct member m[] = {{hi, 2, 2, crc32_of(hi, 2), 0}, {hi, 2, 2, 1, 0}, {none, 2, 0, 0, 8}, {hi, 0, 0, 0, 0}};
+  size_t zlen = 0, n = 0;
+  uint8_t *z = make_zip(m, 4, &zlen), *out = 0;
+  fo_arc_list list;
+  assert(fo_arc_parse(z, zlen, "zip", &list) == FO_ARC_OK && list.count == 4);
+  assert(fo_arc_extract_entry(z, zlen, &list, 0, 100, &out, &n) == FO_ARC_OK && n == 2); free(out);
+  assert(fo_arc_extract_entry(z, zlen, &list, 1, 100, &out, &n) == FO_ARC_ERR);
+  assert(fo_arc_extract_entry(z, zlen, &list, 2, 100, &out, &n) == FO_ARC_OK && n == 0); free(out);
+  assert(fo_arc_extract_entry(z, zlen, &list, 3, 100, &out, &n) == FO_ARC_OK && n == 0); free(out);
+  fo_arc_free(&list); free(z);
+  free(def); free(zero); rmdir(dir);
+  printf("test_archive_limits OK\n");
+}
+
 static void test_archive(void) {
   char clean[1024];
   assert(fo_arc_safe_path("./a/b/c.txt", clean, sizeof clean) && !strcmp(clean, "a/b/c.txt"));
@@ -367,10 +631,12 @@ static void test_archive(void) {
   // CD
   size_t cd = p;
   memcpy(zip + p, "PK\x01\x02", 4);
+  put32(zip + p + 16, crc32_of((const uint8_t *)d1, dl1));
   zip[p + 20] = (uint8_t)dl1; zip[p + 24] = (uint8_t)dl1; zip[p + 28] = (uint8_t)nl1;
   zip[p + 42] = (uint8_t)lh1; memcpy(zip + p + 46, n1, nl1);
   p += 46 + nl1;
   memcpy(zip + p, "PK\x01\x02", 4);
+  put32(zip + p + 16, crc32_of((const uint8_t *)d2, dl2));
   zip[p + 20] = (uint8_t)dl2; zip[p + 24] = (uint8_t)dl2; zip[p + 28] = (uint8_t)nl2;
   zip[p + 42] = (uint8_t)lh2; memcpy(zip + p + 46, n2, nl2);
   p += 46 + nl2;
@@ -459,11 +725,14 @@ int main(void) {
   test_detect();
   test_markdown();
   test_text();
+  test_text_parts();
   test_plist();
   test_hex();
   test_sqlite();
+  test_sqlite_edit();
   test_compression();
   test_archive();
+  test_archive_limits();
   test_optional_archives();
   test_macho();
   printf("ALL 8 OPEN CORES UNIT TESTS PASSED\n");

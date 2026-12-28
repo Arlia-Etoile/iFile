@@ -9,71 +9,47 @@ static char fo_sql_tname_k, fo_sql_schema_k, fo_sql_off_k, fo_sql_rows_k, fo_sql
 
 static void fo_sql_push_rows(id title, const char *table, const char *schema, int64_t off, const char *custom_sql);
 
-struct fo_sql_edit {
-  char table[256], column[256], value[8193];
-  int64_t rowid;
-  uint8_t *data;
-  size_t len;
-};
-static void fo_sql_copy_done(void *x) {
-  struct fo_sql_edit *e = x;
-  fo_set_busy(0);
-  if (e->data) fo_begin_save(e->data, e->len, 0, 0, 2);
-  else fo_say(L("Cannot Edit", "无法编辑"), L("Use a closed database without a journal. Check the column constraints and available space.", "请使用已关闭且没有活动日志的数据库，并检查列约束和剩余空间。"));
-  free(e->data); free(e);
-}
-static void fo_sql_copy_bg(void *x) {
-  struct fo_sql_edit *e = x;
-  char path[1100];
-  const char *tmp = getenv("TMPDIR");
-  int fd = -1;
-  struct fo_stat64 st;
-  size_t n = (size_t)FO.file.st.size;
-  if (!tmp || strlen(tmp) > 950 || !n || n > 16 * FO_MB || fo_sql_live()) goto done;
-  snprintf(path, sizeof path, "%s/fo-db-XXXXXX", tmp);
-  fd = mkstemp(path);
-  if (fd < 0) goto done;
-  uint8_t buf[32768];
-  for (size_t i = 0; i < n;) {
-    size_t chunk = n - i > sizeof buf ? sizeof buf : n - i;
-    if (pread(FO.file.fd, buf, chunk, i) != (long)chunk || !fo_write_all(fd, buf, chunk)) goto done;
-    i += chunk;
-  }
-  if (!fo_sql_change_copy(path, e->table, e->column, e->rowid, e->value) ||
-      fstat(fd, &st) || st.size < 100 || st.size > 16 * (long long)FO_MB) goto done;
-  e->len = (size_t)st.size;
-  e->data = malloc(e->len);
-  if (e->data && pread(fd, e->data, e->len, 0) != (long)e->len) { free(e->data); e->data = 0; }
-done:
-  if (fd >= 0) { close(fd); unlink(path); }
-  dispatch_async_f(dispatch_get_main_queue(), e, fo_sql_copy_done);
-}
-static struct fo_sql_edit fo_cell_pending;
+static fo_sql_edit fo_cell_pending;
+static const char *fo_cell_text; // of the rows on screen
+static fo_sql_type fo_cell_type;
 static void fo_sql_value(const char *v, void *ctx) {
   (void)ctx;
   if (FO.busy || !v || strlen(v) >= sizeof fo_cell_pending.value) return;
-  struct fo_sql_edit *e = malloc(sizeof *e);
-  if (!e) return;
-  *e = fo_cell_pending;
-  snprintf(e->value, sizeof e->value, "%s", v);
-  fo_set_busy(1);
-  dispatch_async_f(dispatch_get_global_queue(0, 0), e, fo_sql_copy_bg);
+  if (fo_field_same(v, fo_cell_type == FO_SQL_NULL ? "" : fo_cell_text)) return;
+  if (!fo_sql_type_for(fo_cell_type, v, &fo_cell_pending.type)) {
+    fo_say(L("Not a Number", "不是数字"), L("This cell holds a number. Enter a number, or set the cell to NULL.", "此单元格存放数字。请输入数字，或将其设为 NULL。"));
+    return;
+  }
+  snprintf(fo_cell_pending.value, sizeof fo_cell_pending.value, "%s", v);
+  fo_begin_save((const uint8_t *)&fo_cell_pending, sizeof fo_cell_pending, 0, 0, 2);
 }
-static void fo_sql_edit_act(struct fo_blk *b, id act) {
-  (void)act;
-  if (FO.busy) return;
+static fo_sql_cell *fo_sql_pick(struct fo_blk *b) {
   id vc = (id)b->ctx;
   fo_sql_rows *rows = (fo_sql_rows *)[objc_getAssociatedObject(vc, &fo_sql_rows_k) longLongValue];
   long row = [objc_getAssociatedObject(vc, &fo_sql_rowidx_k) integerValue];
   long col = b->tag;
   const char *table = [objc_getAssociatedObject(vc, &fo_sql_tname_k) UTF8String];
-  if (!table || !rows || !rows->editable || strlen(table) >= 255) return;
+  if (FO.busy || !table || !rows || !rows->editable || strlen(table) >= 255) return 0;
   fo_sql_cell *cell = &rows->cells[row * rows->ncols + col];
+  memset(&fo_cell_pending, 0, sizeof fo_cell_pending);
   snprintf(fo_cell_pending.table, sizeof fo_cell_pending.table, "%s", table);
   snprintf(fo_cell_pending.column, sizeof fo_cell_pending.column, "%s", rows->cols[col]);
   fo_cell_pending.rowid = rows->ids[row];
-  fo_prompt(fo_str(rows->cols[col]), L("New value for this cell", "输入此单元格的新值"),
-            cell->type == FO_SQL_NULL ? @"" : fo_str(cell->text), fo_sql_value, 0);
+  fo_cell_type = cell->type;
+  fo_cell_text = cell->text ? cell->text : "";
+  return cell;
+}
+static void fo_sql_edit_act(struct fo_blk *b, id act) {
+  (void)act;
+  if (!fo_sql_pick(b)) return;
+  fo_prompt(fo_str(fo_cell_pending.column), L("New value for this cell", "输入此单元格的新值"),
+            fo_cell_type == FO_SQL_NULL ? @"" : fo_str(fo_cell_text), fo_sql_value, 0);
+}
+static void fo_sql_null_act(struct fo_blk *b, id act) {
+  (void)act;
+  if (!fo_sql_pick(b)) return;
+  fo_cell_pending.type = FO_SQL_NULL;
+  fo_begin_save((const uint8_t *)&fo_cell_pending, sizeof fo_cell_pending, 0, 0, 2);
 }
 
 static void fo_sql_cell_tap(id me, SEL c, id t, id ip) {
@@ -127,10 +103,13 @@ static void fo_sql_cell_tap(id me, SEL c, id t, id ip) {
   [tv setText:fo_str(cell->text ? cell->text : "")];
   [tv setTextContainerInset:(fo_inset){12, 10, 72, 10}];
   [vc setView:tv];
-  id sub = !rows->editable ? L("No unique row identifier", "无唯一行标识") : 0;
+  // Text that is cut or not valid UTF-8 would come back from the field as something else.
+  int whole = !cell->partial && cell->text && !strcmp([fo_str(cell->text) UTF8String], cell->text);
+  id sub = !rows->editable ? L("No unique row identifier", "无唯一行标识") : !whole ? L("Not plain text · Read only", "非纯文本 · 只读") : 0;
   id acts = [C(NSMutableArray) array], left = [C(NSMutableArray) array];
-  if (!FO.file.ro && rows->editable && cell->type != FO_SQL_BLOB && cell->text && strlen(cell->text) < 8191) {
+  if (!FO.file.ro && rows->editable && cell->type != FO_SQL_BLOB && whole && strlen(cell->text) < 8191) {
     [acts addObject:fo_tool_act(L("Edit Cell", "编辑单元格"), @"pencil", (void *)fo_sql_edit_act, me, col)];
+    if (cell->type != FO_SQL_NULL) [acts addObject:fo_tool_act(L("Set to NULL", "设为 NULL"), @"slash.circle", (void *)fo_sql_null_act, me, col)];
     [left addObject:fo_bar_btn(L("Edit", "编辑"), @"pencil", (void *)fo_sql_edit_act, me, col)];
   }
   fo_style_nav(vc, title, sub, 0, acts);
@@ -402,6 +381,8 @@ static void fo_arc_ext_done(void *x) {
     snprintf(msg, sizeof msg, "%s", fo_zh ? "磁盘空间不足，已停止解压。" : "Out of disk space. Extraction stopped.");
   else if (r->st == FO_ARC_CANCELED)
     snprintf(msg, sizeof msg, "%s", fo_zh ? "已取消解压。" : "Extraction canceled.");
+  else if (r->st == FO_ARC_TOO_LARGE)
+    snprintf(msg, sizeof msg, fo_zh ? "超出解压大小上限，已停止（已解压 %zu 个）。" : "Too large to extract. Stopped after %zu files.", r->ok);
   else if (r->st == FO_ARC_UNSAFE_PATH)
     snprintf(msg, sizeof msg, "%s", fo_zh ? "压缩包含不安全路径，已拒绝解压。" : "Unsafe path in archive. Extraction aborted.");
   else
@@ -559,7 +540,7 @@ static void fo_arc_tap(id me, SEL c, id t, id ip) {
     return;
   }
   id content = 0;
-  int bom = 0, enc = fo_text_encoding(buf, blen, &bom);
+  int bom = 0, enc = fo_text_encoding(buf, blen, 0, &bom);
   if (fo_plist_bounded(buf, blen) == FO_PL_BPLIST) {
     id d = [C(NSData) dataWithBytes:buf length:blen];
     unsigned long fmt = 0; id err = 0;

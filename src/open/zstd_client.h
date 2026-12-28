@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../jbroot.h"
 int posix_spawn_file_actions_init(void **);
 int posix_spawn_file_actions_destroy(void **);
 int posix_spawn_file_actions_adddup2(void **, int, int);
@@ -21,7 +22,8 @@ static int fo_z_temp(void) {
   return fd;
 }
 static fo_arc_status fo_zstd_child(const uint8_t *in, size_t n, size_t limit, uint8_t **out, size_t *len) {
-  char *args[] = {"/var/jb/usr/libexec/iDroidFileZstd", 0}, *env[] = {0};
+  char tool[1100], lib[1100];
+  char *args[] = {(char *)jb_path("/usr/libexec/iDroidFileZstd", tool, sizeof tool), (char *)jb_path("/usr/lib/libzstd.1.dylib", lib, sizeof lib), 0}, *env[] = {0};
   void *actions = 0;
   int src = fo_z_temp(), dst = fo_z_temp(), pid = -1, status = 0;
   fo_arc_status rc = FO_ARC_ERR;

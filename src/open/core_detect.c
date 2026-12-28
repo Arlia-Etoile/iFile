@@ -149,8 +149,8 @@ fo_kind fo_detect(const uint8_t *h, size_t n, const char *ext) {
   // 3. Text-based structured formats (content first!)
   int bom = 0;
   if (fo_ieq(ext, "bin") && !(n >= 2 && ((h[0] == 255 && h[1] == 254) || (h[0] == 254 && h[1] == 255)))) return FO_HEX;
-  int enc = fo_text_encoding(h, n, &bom);
-  if (md && (enc != FO_ENC_BIN || (n >= 4096 && fo_text_encoding(h, n - 1, &bom) != FO_ENC_BIN))) return FO_MD;
+  int enc = fo_text_encoding(h, n, n >= 4096, &bom); // callers read at most 4096 bytes
+  if (md && enc != FO_ENC_BIN) return FO_MD;
   if (enc != FO_ENC_BIN) {
     size_t i = skip_ws_bom(h, n);
     if (enc == FO_ENC_UTF8 && i < n) {
