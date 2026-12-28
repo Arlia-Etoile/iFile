@@ -2,6 +2,7 @@
 // Files: folders outside "On My iPhone" (reached through a link) belong to the local storage, so that they open.
 #include "c.h"
 #pragma clang diagnostic error "-Wimplicit-function-declaration"
+int memcmp(const void *, const void *, size_t);
 #define S(t, ...) ((t (*)(id, SEL, ##__VA_ARGS__))objc_msgSend)
 #define s(n) sel_registerName(n)
 #define LOCAL "com.apple.FileProvider.LocalStorage"
@@ -191,7 +192,7 @@ static id h_prov(id me, SEL c, id loc, id from, BOOL user, BOOL browsingTrash) {
       if (nl) { id t = trashLocTitle(loc); if (t && S(BOOL, SEL)(nl, s("respondsToSelector:"), s("setTitle:"))) S(void, id)(nl, s("setTitle:"), t);
         return o_prov(me, c, nl, ls, user, 0); } } }
   return o_prov(me, c, loc, from, user, browsingTrash); }
-static void way(const char *to, const char *as) { char b[1100], t[1024]; snprintf(b, sizeof b, "%s/%s", ways, as); if (readlink(b, t, sizeof t) < 0) symlink(to, b); }
+static void way(const char *to, const char *as) { char b[1100], t[1024]; snprintf(b, sizeof b, "%s/%s", ways, as); long n = readlink(b, t, sizeof t); if (n == (long)strlen(to) && !memcmp(t, to, n)) return; if (n > 0) unlink(b); symlink(to, b); }
 static void enter(void) { id u = S(id, id)(S(id)((id)objc_getClass("NSFileManager"), s("defaultManager")), s("containerURLForSecurityApplicationGroupIdentifier:"), S(id, const char *)((id)objc_getClass("NSString"), s("stringWithUTF8String:"), "group.com.apple.FileProvider.LocalStorage"));
   const char *p = u ? S(const char *)(S(id)(u, s("path")), s("UTF8String")) : 0; if (LOGF) { FILE *f = fopen(LOGF, "a"); if (f) { fprintf(f, "group %s\n", p ? p : "-"); fclose(f); } } if (!p || strlen(p) > 900) return; const char *q = strncmp(p, "/var/", 5) ? "" : "/private"; snprintf(ways, sizeof ways, "%s%s/File Provider Storage", q, p); wayl = strlen(ways); snprintf(trashPath, sizeof trashPath, "%s/.Trash", ways);
   way("/", "iPhone"); if (!access(ANDROID, 0)) way(ANDROID, "Android"); else { char b[1100], t[1024]; snprintf(b, sizeof b, "%s/Android", ways); if (readlink(b, t, sizeof t) > 0) unlink(b); } }

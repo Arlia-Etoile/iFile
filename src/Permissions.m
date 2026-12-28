@@ -24,8 +24,8 @@ static BOOL zh; static id str(const char *c) { id r = [C(NSString) stringWithUTF
 
 // Blocks made in C. The invoke pointer is signed the way arm64e callers check it.
 struct blk { void *isa; int flags, r; void *run; void *d; void *c; };
-static void fillBlk(struct blk *b, void *f, void *c) { static struct { unsigned long r, size; } d = { 0, sizeof(struct blk) }; b->isa = dlsym((void *)-2, "_NSConcreteGlobalBlock"); b->flags = 1 << 28; b->d = &d; b->c = c; void *p = f; __asm__("pacia %0, %1" : "+r"(p) : "r"(&b->run)); b->run = p; }
-static id callBlk(id o, id a) { void *p = ((struct blk *)o)->run; __asm__("xpaci %0" : "+r"(p)); return ((id (*)(id, id))p)(o, a); }
+static void fillBlk(struct blk *b, void *f, void *c) { static struct { unsigned long r, size; } d = { 0, sizeof(struct blk) }; b->isa = dlsym((void *)-2, "_NSConcreteGlobalBlock"); b->flags = 1 << 28; b->d = &d; b->c = c; void *p = f; PAC("pacia %0, %1" : "+r"(p) : "r"(&b->run)); b->run = p; }
+static id callBlk(id o, id a) { void *p = ((struct blk *)o)->run; PAC("xpaci %0" : "+r"(p)); return ((id (*)(id, id))p)(o, a); }
 
 // The page
 static struct { char path[1024], real[1024]; struct st64 st; unsigned mode; int why; id vc; } P;

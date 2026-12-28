@@ -1,6 +1,6 @@
 # iFile
 
-让 iOS 自带的“文件”能浏览整个系统的越狱插件，为 iDroid 而做。
+让 iOS 自带的“文件”能浏览整个系统的越狱插件，适用于已越狱的 iPhone、iPad，以及 iDroid。
 
 ## 功能
 
@@ -9,10 +9,10 @@
 - 文件夹显示大小，按大小排序时文件夹和文件一起排。
 - 应用的容器文件夹显示应用的名字和图标。
 - 长按 > 权限：查看和修改所有者、群组、其他人的读、写、执行权限。一次一个项目，不递归。
-- 清理：默认清理系统与所有应用中的 `cache`/`Caches`、`tmp`、`log`/`logs` 目录，也支持自定义清理路径和文件（弹窗填写路径，或在文件浏览器中长按文件/文件夹添加到清理路径）。清理功能直接永久删除，不放进回收站。清理配置与 iStorage 共用，并在开启 iCloud 云盘时同步。
+- 清理：默认清理系统与所有应用中的 `cache`/`Caches`、`tmp`、`log`/`logs` 目录，也支持自定义清理路径和文件（弹窗填写路径，或在文件浏览器中长按文件/文件夹添加到清理路径）。清理功能直接永久删除，不放进回收站。数据库、登录信息、iCloud 与健康数据、应用在“文件”里显示的文稿和一小时内改动过的文件会保留。清理配置与 iStorage 共用，并在开启 iCloud 云盘时同步。
 - 支持 `shareddocuments://路径`，直接打开指定文件夹。
 
-轻点属性列表、SQLite、二进制、日志或程序文件可打开内置查看器。系统可预览的常用格式继续使用系统预览。长按文件选择“打开为…”可指定查看器。文本和属性列表支持编辑，十六进制修改不改变文件长度。保存需确认并备份，备份位于“文件”的 Library/Caches/iDroidFileOpenBackups，最多 8 份、共 64 MiB。单文件超过 32 MiB 时只读。修改程序、字体、安装包等二进制文件可能使其损坏或签名失效。安装包不提供安装，不执行脚本。
+轻点属性列表、SQLite、二进制、日志或程序文件可打开内置查看器。系统可预览的常用格式继续使用系统预览。长按文件选择“打开为…”可指定查看器。文本和属性列表支持编辑，十六进制修改不改变文件长度。保存需确认并备份，备份位于“文件”的 Library/Application Support/iDroidFileOpenBackups，最多 8 份、共 64 MiB。单文件超过 32 MiB 时只读。修改程序、字体、安装包等二进制文件可能使其损坏或签名失效。安装包不提供安装，不执行脚本。
 
 ### Markdown
 
@@ -32,7 +32,7 @@ SQLite 浏览和查询使用只读快照。对已关闭且无活动旁路文件�
 | `iDroidFilePerm` | 文件 | “权限”与“清理”页面、长按添加到清理路径 |
 | `iDroidFileOpen` | 文件 | 打开为、编辑器、数据库和压缩包浏览 |
 | `iDroidFileZstd` | 独立 arm64 进程 | 在 arm64e 进程无法直接加载 arm64 解码库时处理 Zstandard |
-| `iDroidFileProv` | fileproviderd | 避免它在 iDroid 上反复退出，导致“文件”卡住 |
+| `iDroidFileProv` | fileproviderd | 避免它在 iDroid 上反复退出，导致“文件”卡住。在其他设备上不起作用 |
 
 ## 注意
 
@@ -40,18 +40,29 @@ SQLite 浏览和查询使用只读快照。对已关闭且无活动旁路文件�
 
 ## 安装
 
-装有越狱环境的 iDroid（tiann/iDroid）里，把 `build/` 中的 `.dylib` 和同名 `.plist` 放进 `/var/jb/usr/lib/TweakInject/`，所有者和权限与该目录里的其他插件一致（`.dylib` 为 755，`.plist` 为 644），然后重启 iDroid。删掉这些文件并重启即可卸载。
+用包管理器（Sileo、Zebra 等）安装对应的软件包，然后重启 SpringBoard：
 
-另将 `build/iDroidFileZstd` 装到 `/var/jb/usr/libexec/iDroidFileZstd`，权限 755，沿用插件的所有者和文件上下文。卸载时一并移除。它使用设备已有的 `/var/jb/usr/lib/libzstd.1.dylib`。解码器仅通过已取消目录链接的临时文件描述符交换数据，不接收文件路径。Zstd 支持单文件、tar.zst 和 DEB 内的压缩成员。归档输入和单个解码缓冲区各有 48 MiB 上限，7z 和 RAR 由系统 libarchive 提供，展开缓存上限为 32 MiB。
+| 越狱类型 | 软件包 |
+|---|---|
+| rootless（Dopamine、palera1n rootless、iDroid 等） | `ifile_版本_rootless.deb` |
+| roothide | `ifile_版本_roothide.deb` |
+| rootful（palera1n rootful 等） | `ifile_版本_rootful.deb` |
 
-只在 iDroid 上使用和测试过，没有在真 iPhone 上试过。
+需要 iOS 15 或更新的系统，以及 ElleKit 或其他能加载插件的环境。库里同时带有 arm64 和 arm64e 两种架构，越狱目录在运行时确定，不写死路径。
+
+也可以手动安装：把 `build/` 中的 `.dylib` 和同名 `.plist` 放进越狱环境的插件目录（iDroid 是 `/var/jb/usr/lib/TweakInject/`），权限分别为 755 和 644。再把 `build/iDroidFileZstd` 放到越狱目录的 `usr/libexec/`，权限 755。
+
+`iDroidFileZstd` 使用越狱环境自带的 `usr/lib/libzstd.1.dylib`，只通过已取消目录链接的临时文件描述符交换数据，不接收要处理的文件的路径。Zstd 支持单文件、tar.zst 和 DEB 内的压缩成员。归档输入和单个解码缓冲区各有 48 MiB 上限，7z 和 RAR 由系统 libarchive 提供，展开缓存上限为 32 MiB。
+
+**目前只在 iDroid（iOS 27）上实际运行过，没有在真机上试过。** 其他系统版本上，系统内部的名称可能不同，个别功能可能不出现。
 
 ## 编译
 
 需要 Linux 或 WSL、Python 3 和 Android NDK（用过 29.0.14206865），不需要苹果的 SDK：
 
 ```sh
-ANDROID_NDK_HOME=/path/to/ndk ./build.sh
+ANDROID_NDK_HOME=/path/to/ndk ./build.sh        # 只编译
+ANDROID_NDK_HOME=/path/to/ndk ./build.sh deb    # 同时生成三种软件包
 ```
 
 `include/` 里是编译用的最小声明，不是苹果的头文件。
