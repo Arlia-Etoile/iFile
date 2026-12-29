@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Files: "Permissions" in the menu of a file or folder: who may read, write and run it (chmod). And "Clean Up", see cleanpage.h.
+// Files: "Permissions" in the menu of a file or folder: who may read, write and run it (chmod). And "Clean Up", see cleanpage.h, and "New File", see newfile.h.
 #import <Foundation/Foundation.h>
 #include "c.h"
 #pragma clang diagnostic error "-Wimplicit-function-declaration"
@@ -73,6 +73,7 @@ static void show(void *x) { static Class k; if (!k) { k = objc_allocateClassPair
   id n = [[[C(UINavigationController) alloc] initWithRootViewController:v] autorelease]; [P.vc release]; P.vc = v; [[n sheetPresentationController] setPrefersGrabberVisible:1]; [top() presentViewController:n animated:1 completion:0]; }
 
 #include "cleanpage.h"
+#include "newfile.h"
 
 // The menu. Each has its own record, which is never used for another: UIKit may hold on to an action for as long as it likes.
 struct menu { struct blk make, tap, add; id orig; char path[1024]; }; static struct menu *Q[64]; static unsigned at;
@@ -88,7 +89,7 @@ static id one(id list, id a) { id box = [C(UIMenu) menuWithTitle:@"" image:0 ide
 static id into(id list, struct menu *q) { return one(one(list, cleaner(q)), item(q)); }
 // Files gives an empty place that UIKit fills when the menu opens: the element is marked, and what it was filled with is added to.
 static char mark, done, from; static id (*o_full)(id, SEL); static id h_full(id me, SEL c) { id r = o_full(me, c), q = r && [r count] ? objc_getAssociatedObject(me, &mark) : 0; if (!r) return r; if (objc_getAssociatedObject(me, &from) == r) return objc_getAssociatedObject(me, &done);
-  if (!q) { if (!k_new(r) || k_got(r)) return r; id w = [C(NSMutableArray) arrayWithArray:r]; [w addObject:k_item()]; objc_setAssociatedObject(me, &done, w, 0x301); objc_setAssociatedObject(me, &from, r, 0x301); return w; }
+  if (!q) { if (!k_new(r) || k_got(r)) return r; id w = w_more(r); objc_setAssociatedObject(me, &done, w, 0x301); objc_setAssociatedObject(me, &from, r, 0x301); return w; }
   id n = into(r, (struct menu *)[q integerValue]); objc_setAssociatedObject(me, &done, n, 0x301); objc_setAssociatedObject(me, &from, r, 0x301); return n; }
 static id made(struct blk *b, id sug) { struct menu *q = b->c; id m = q->orig ? callBlk(q->orig, sug) : 0; if (!m) return m; id l = [m children], e = [l count] == 1 ? N(l, 0) : 0; if (e && o_full && [e isKindOfClass:objc_getClass("UIDeferredMenuElement")]) { objc_setAssociatedObject(e, &from, 0, 0x301); objc_setAssociatedObject(e, &done, 0, 0x301); objc_setAssociatedObject(e, &mark, [C(NSNumber) numberWithInteger:(long)q], 0x301); return m; }
   return [m menuByReplacingChildren:into(l, q)]; }
@@ -96,7 +97,7 @@ static id nodeOf(id cell) { static long (*off)(Ivar); if (!off && !(off = dlsym(
 typedef struct { double x, y; } Two; static id (*o_menu)(id, SEL, id, id, Two);
 static id h_menu(id me, SEL c, id v, id a, Two p) { id r = o_menu(me, c, v, a, p); if (!r || [a count] != 1) return r; id n = nodeOf([v cellForItemAtIndexPath:[a firstObject]]), u = n ? [n fileURL] : 0; const char *f = u ? [[u path] UTF8String] : 0; id o = [r actionProvider]; if (!f || strlen(f) > 1000 || !o) return r;
   struct menu *q = calloc(1, sizeof *q), **s = &Q[at++ & 63]; if (!q) return r; if (*s) { [(*s)->orig release]; (*s)->orig = 0; } *s = q; q->orig = [o retain]; strcpy(q->path, f); fillBlk(&q->make, made, q); fillBlk(&q->tap, chosen, q); fillBlk(&q->add, adding, q); [r setActionProvider:&q->make]; return r; }
-static id (*o_mk)(id, SEL, id, id, id, unsigned long, id); static id h_mk(id me, SEL c, id t, id i, id d, unsigned long o, id l) { static int in; if (!in && l && k_new(l) && !k_got(l)) { in = 1; id n = [C(NSMutableArray) arrayWithArray:l]; [n addObject:k_item()]; l = n; in = 0; } return o_mk(me, c, t, i, d, o, l); }
+static id (*o_mk)(id, SEL, id, id, id, unsigned long, id); static id h_mk(id me, SEL c, id t, id i, id d, unsigned long o, id l) { static int in; if (!in && l && k_new(l) && !k_got(l)) { in = 1; l = w_more(l); in = 0; } return o_mk(me, c, t, i, d, o, l); }
 static void start(void *x) { static int t; Class k = objc_getClass("DocumentManagerExecutables.DOCItemCollectionViewController"); Method m = k ? class_getInstanceMethod(k, sel_registerName("collectionView:contextMenuConfigurationForItemsAtIndexPaths:point:")) : 0;
   if (!m) { if (++t < 100) dispatch_after_f(dispatch_time(0, 100000000), dispatch_get_main_queue(), 0, start); return; } Method d = class_getInstanceMethod(objc_getClass("UIDeferredMenuElement"), sel_registerName("fulfilledElements")); if (d) o_full = (void *)method_setImplementation(d, (IMP)h_full); Method mk = class_getInstanceMethod(object_getClass((id)objc_getClass("UIMenu")), sel_registerName("menuWithTitle:image:identifier:options:children:")); if (mk) o_mk = (void *)method_setImplementation(mk, (IMP)h_mk); zh = [[[C(NSLocale) preferredLanguages] firstObject] hasPrefix:@"zh"]; o_menu = (void *)method_setImplementation(m, (IMP)h_menu); }
 __attribute__((constructor)) static void init(void) { dispatch_async_f(dispatch_get_main_queue(), 0, start); }
