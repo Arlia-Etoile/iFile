@@ -74,6 +74,7 @@ static void show(void *x) { static Class k; if (!k) { k = objc_allocateClassPair
 
 #include "cleanpage.h"
 #include "newfile.h"
+#include "browse.h"
 
 // The menu. Each has its own record, which is never used for another: UIKit may hold on to an action for as long as it likes.
 struct menu { struct blk make, tap, add; id orig; char path[1024]; }; static struct menu *Q[64]; static unsigned at;
@@ -99,5 +100,5 @@ static id h_menu(id me, SEL c, id v, id a, Two p) { id r = o_menu(me, c, v, a, p
   struct menu *q = calloc(1, sizeof *q), **s = &Q[at++ & 63]; if (!q) return r; if (*s) { [(*s)->orig release]; (*s)->orig = 0; } *s = q; q->orig = [o retain]; strcpy(q->path, f); fillBlk(&q->make, made, q); fillBlk(&q->tap, chosen, q); fillBlk(&q->add, adding, q); [r setActionProvider:&q->make]; return r; }
 static id (*o_mk)(id, SEL, id, id, id, unsigned long, id); static id h_mk(id me, SEL c, id t, id i, id d, unsigned long o, id l) { static int in; if (!in && l && k_new(l) && !k_got(l)) { in = 1; l = w_more(l); in = 0; } return o_mk(me, c, t, i, d, o, l); }
 static void start(void *x) { static int t; Class k = objc_getClass("DocumentManagerExecutables.DOCItemCollectionViewController"); Method m = k ? class_getInstanceMethod(k, sel_registerName("collectionView:contextMenuConfigurationForItemsAtIndexPaths:point:")) : 0;
-  if (!m) { if (++t < 100) dispatch_after_f(dispatch_time(0, 100000000), dispatch_get_main_queue(), 0, start); return; } Method d = class_getInstanceMethod(objc_getClass("UIDeferredMenuElement"), sel_registerName("fulfilledElements")); if (d) o_full = (void *)method_setImplementation(d, (IMP)h_full); Method mk = class_getInstanceMethod(object_getClass((id)objc_getClass("UIMenu")), sel_registerName("menuWithTitle:image:identifier:options:children:")); if (mk) o_mk = (void *)method_setImplementation(mk, (IMP)h_mk); zh = [[[C(NSLocale) preferredLanguages] firstObject] hasPrefix:@"zh"]; o_menu = (void *)method_setImplementation(m, (IMP)h_menu); }
+  if (!m) { if (++t < 100) dispatch_after_f(dispatch_time(0, 100000000), dispatch_get_main_queue(), 0, start); return; } Method d = class_getInstanceMethod(objc_getClass("UIDeferredMenuElement"), sel_registerName("fulfilledElements")); if (d) o_full = (void *)method_setImplementation(d, (IMP)h_full); Method mk = class_getInstanceMethod(object_getClass((id)objc_getClass("UIMenu")), sel_registerName("menuWithTitle:image:identifier:options:children:")); if (mk) o_mk = (void *)method_setImplementation(mk, (IMP)h_mk); zh = [[[C(NSLocale) preferredLanguages] firstObject] hasPrefix:@"zh"]; o_menu = (void *)method_setImplementation(m, (IMP)h_menu); b_start(); }
 __attribute__((constructor)) static void init(void) { dispatch_async_f(dispatch_get_main_queue(), 0, start); }

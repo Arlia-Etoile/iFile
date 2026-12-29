@@ -15,7 +15,7 @@ A tweak that lets the Files app of iOS browse the whole system, for jailbroken i
 - Permissions: view and change read, write and execute, one item at a time.
 - File name extensions are shown by default. View Options can still hide them.
 - New File in a folder's "…" menu, with or without an extension. It never replaces a file that is there.
-- Clean Up: empties `cache`/`Caches`, `tmp` and `log`/`logs` folders of the system and of all apps, and paths you add.
+- Clean Up, the brush button on the Browse page: empties `cache`/`Caches`, `tmp` and `log`/`logs` folders of the system and of all apps, and paths you add.
 - Viewers and editors for text, Markdown, property lists, SQLite, hex, logs, programs and archives. Formats iOS can preview still open in its own preview. Each save asks first and keeps a backup.
 - `shareddocuments://PATH` opens a folder.
 
@@ -75,7 +75,7 @@ Open nested values, edit them, add new ones.
 
 ### Clean Up
 
-Empties cache, tmp and log folders of the system and all apps, and paths you add. It deletes for good.
+The brush button on the Browse page. Empties cache, tmp and log folders of the system and all apps, and paths you add. It deletes for good.
 
 <img src="docs/clean-up.gif" width="260" alt="Clean Up">
 
