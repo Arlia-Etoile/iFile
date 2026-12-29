@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Files: "New File" below "New Folder", an empty file in the folder that is open. Part of Permissions.m, whose helpers it uses.
 int open(const char *, int, ...); int close(int);
 @interface NSObject (NewFile)

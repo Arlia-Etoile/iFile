@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Safe regular-file inspection (O_NONBLOCK|O_NOFOLLOW + fstat), atomic temp+fsync+fcopyfile save,
 // first-save backup cache (<= 8 files / <= 64 MB), and explicit in-place confirmation for hardlinks / metadata failure.
 #pragma once

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #pragma once
 #include "core_base.h"
 enum { MD_BODY, MD_H1, MD_H2, MD_H3, MD_QUOTE, MD_CODE, MD_RULE, MD_BOLD, MD_ITALIC,

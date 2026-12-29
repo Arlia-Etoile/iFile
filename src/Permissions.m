@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Files: "Permissions" in the menu of a file or folder: who may read, write and run it (chmod). And "Clean Up", see cleanpage.h, and "New File", see newfile.h.
 #import <Foundation/Foundation.h>
 #include "c.h"

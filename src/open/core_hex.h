@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Hex parsing, byte/text searching, and fixed-width hex dump formatting.
 #pragma once
 #include "core_base.h"

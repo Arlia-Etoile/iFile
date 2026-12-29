@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SQLite3 browser via dlopen, read-only (?mode=ro&immutable=1, PRAGMA query_only=ON, zero WAL/SHM creation), and edits of single cells.
 #pragma once
 #include "core_base.h"

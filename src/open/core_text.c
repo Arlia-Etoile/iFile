@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "core_text.h"
 
 static int is_gb18030_valid(const uint8_t *p, size_t n, int partial) {

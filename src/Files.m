@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Files: folders outside "On My iPhone" (reached through a link) belong to the local storage, so that they open.
 #include "c.h"
 #pragma clang diagnostic error "-Wimplicit-function-declaration"

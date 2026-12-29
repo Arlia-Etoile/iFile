@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // iDroidFileOpen: built-in viewers & editors for formats iOS Preview / QuickLook cannot open.
 // Injects into com.apple.DocumentsApp; coexists with iDroidFilePerm regardless of load order.
 #import <Foundation/Foundation.h>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // A bounded, offline Markdown reader. No HTML execution or resource fetching.
 #include "core_md.h"
 

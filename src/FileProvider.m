@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Two faults of fileproviderd on iDroid, which kept the Files app loading. On other devices this does nothing.
 //
 // It ends itself when an extension reports another persona than its own (internal error 18). iDroid has the one user only, yet the Photos

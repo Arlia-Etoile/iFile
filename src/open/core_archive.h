@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure-C archive & package (.zip, .ipa, .tar[.gz/.bz2/.xz], .deb) parser, path validator, and safe extractor.
 #pragma once
 #include "core_base.h"

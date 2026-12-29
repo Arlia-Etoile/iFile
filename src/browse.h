@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Files: a "Clean Up" button on the Browse page, beside its menu button. Part of Permissions.m, whose helpers it uses.
 @interface NSObject (Browse)
 -(id)trailingItemGroups; -(void)setTrailingItemGroups:(id)g; -(id)rightBarButtonItems; -(void)setRightBarButtonItems:(id)i animated:(BOOL)a; -(id)barButtonItems; -(id)initWithPrimaryAction:(id)a; -(id)initWithBarButtonItems:(id)i representativeItem:(id)r; -(void)setAccessibilityLabel:(id)l;

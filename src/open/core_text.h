@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Text encoding detection, newline style preservation, line lookup, JSON/XML pretty-printing.
 #pragma once
 #include "core_base.h"

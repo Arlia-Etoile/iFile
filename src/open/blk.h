@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Arm64e-signed C blocks and minimal Obj-C runtime helpers for iDroidFileOpen (no -fblocks required).
 #pragma once
 #import <Foundation/Foundation.h>

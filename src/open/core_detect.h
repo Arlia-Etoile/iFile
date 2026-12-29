@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Content-magic-first file format detection and iOS Preview passthrough classification.
 #pragma once
 #include "core_base.h"

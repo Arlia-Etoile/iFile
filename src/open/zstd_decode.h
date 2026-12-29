@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #pragma once
 static fo_arc_status fo_decode_zstd_lib(void *h, const uint8_t *in, size_t n, size_t limit, uint8_t **out, size_t *len) {
   unsigned long long (*size)(const void *, size_t) = dlsym(h, "ZSTD_getFrameContentSize");

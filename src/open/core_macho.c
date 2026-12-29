@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 #include "core_macho.h"
 
 static uint32_t rd32(const uint8_t *p, int swap) { return swap ? fo_be32(p) : fo_le32(p); }

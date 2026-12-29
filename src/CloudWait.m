@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The Files app asks iCloud Drive's daemon (bird) for the account at its start, and waits for the answer without a limit. When bird cannot start,
 // launchd holds each new try back longer, so Files stood on a black screen until the watchdog ended it after 20 s. Such a question gets a limit here;
 // past it the answer is the one CloudDocs already gives when bird dies half way: "connection interrupted". While one question is still open, later

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # Run after build.sh so the Mach-O checks can read the built library.
 set -euo pipefail
 cd "$(dirname "$0")/.."

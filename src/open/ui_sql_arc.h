@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Read-only SQLite browser (Tables -> Paginated Rows -> Cell/Nested-Plist detail + Read-Only SQL)
 // and Archive / Package (.zip/.ipa/.tar.*/.deb) browser, single-file preview, safe extractor & Share.
 #pragma once

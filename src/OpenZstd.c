@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Native arm64 helper for an arm64-only decoder. No filenames or command strings.
 #include "open/core_archive.h"
 void *dlopen(const char *, int);

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // The clean-up list's scan, on a tree of its own: what goes and what stays.
 #define _GNU_SOURCE
 #include <stdio.h>

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Bounded Property List validation (bplist00 with cycle detection, XML, OpenStep/.strings, .mobileprovision CMS).
 #pragma once
 #include "core_base.h"

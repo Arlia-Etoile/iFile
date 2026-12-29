@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Pure-C read-only Mach-O (thin & fat) parser: archs, dylibs, UUID, build version, codesig, entitlements, strings.
 #pragma once
 #include "core_base.h"

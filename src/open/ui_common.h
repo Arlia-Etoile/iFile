@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Shared viewer state, unsaved/background draft guard, safe save dialogs,
 // and Text / JSON / XML / Log / Hex / Mach-O / Font viewers.
 #pragma once

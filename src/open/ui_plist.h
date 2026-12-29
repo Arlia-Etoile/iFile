@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Interactive Property List tree viewer & editor (XML / bplist00 / OpenStep / .strings / read-only .mobileprovision).
 #pragma once
 

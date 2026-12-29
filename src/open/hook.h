@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // Context menu ("Open As...") integration in Files app, load-order independent with iDroidFilePerm.
 // Uses dlsym for ivar_getOffset (zero direct _ivar_ links) and chains UIDeferredMenuElement fulfilledElements.
 #pragma once
