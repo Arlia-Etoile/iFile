@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Filter</key><dict><key>Bundles</key><array>
+<string>com.apple.DocumentsApp</string>
+<string>com.apple.DocumentManagerUICore.Service</string>
+<string>com.apple.DocumentManager.Service</string>
+<string>com.apple.Preview</string>
+</array></dict></dict></plist>

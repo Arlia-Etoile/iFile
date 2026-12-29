@@ -33,6 +33,7 @@ SQLite 浏览和查询使用只读快照。对已关闭且无活动旁路文件�
 | `iDroidFileOpen` | 文件 | 打开为、编辑器、数据库和压缩包浏览 |
 | `iDroidFileZstd` | 独立 arm64 进程 | 在 arm64e 进程无法直接加载 arm64 解码库时处理 Zstandard |
 | `iDroidFileProv` | fileproviderd | 避免它在 iDroid 上反复退出，导致“文件”卡住。在其他设备上不起作用 |
+| `iDroidCloudWait` | 文件、文件选择器、预览 | iCloud 云盘的后台程序不应答时，不再无限等待（否则“文件”黑屏约 20 秒后被系统结束）。云盘正常时不起作用 |
 
 ## 注意
 

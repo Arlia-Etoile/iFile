@@ -47,11 +47,12 @@ P
   echo "build/$2.dylib"
 }
 
-NAMES="iDroidFiles iDroidFilePerm iDroidFileOpen iDroidFileProv"
+NAMES="iDroidFiles iDroidFilePerm iDroidFileOpen iDroidFileProv iDroidCloudWait"
 build Files.m iDroidFiles
 build Permissions.m iDroidFilePerm
 build Open.m iDroidFileOpen
 build FileProvider.m iDroidFileProv
+build CloudWait.m iDroidCloudWait
 
 # The jailbreak's Zstandard decoder is arm64 only and can't be loaded into the arm64e Files process: it runs in a program of its own.
 W=$(mktemp -d)
