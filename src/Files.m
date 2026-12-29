@@ -254,8 +254,13 @@ static void hand(void *x) { void *pool = S(id)((id)objc_getClass("NSAutoreleaseP
   if (t && strlen(d) < 900) { char a[1100], b[1100]; snprintf(a, sizeof a, "%s/" PASS ".new", d); snprintf(b, sizeof b, "%s/" PASS, d); FILE *f = fopen(a, "w"); if (f) { fprintf(f, "%s", t); fclose(f); chmod(a, 0600); rename(a, b); } }
   if (t) free(t); else if (++tries < 30) dispatch_after_f(dispatch_time(0, 2000000000), dispatch_get_global_queue(17, 0), 0, hand); S(void)((id)pool, s("drain")); }
 static void take(void) { const char *h = getenv("HOME"); char b[1100], t[2048]; if (!h) return; snprintf(b, sizeof b, "%s/" PASS, h); FILE *f = fopen(b, "r"); if (!f) return; if (fgets(t, sizeof t, f)) { long r = sandbox_extension_consume(t); if (LOGF) { FILE *g = fopen(LOGF, "a"); if (g) { fprintf(g, "pass %ld\n", r); fclose(g); } } } fclose(f); }
+// File name extensions are shown unless the user turned "Show All Filename Extensions" off in View Options: only the default changes, nothing is written.
+static void extensions(void) {
+  id *k = dlsym((void *)-2, "DOCUserDefaultsForceShowFilenameExtensionsKey"), d = S(id)((id)objc_getClass("NSUserDefaults"), s("standardUserDefaults")); if (!k || !*k || !d) return;
+  S(void, id)(d, s("registerDefaults:"), S(id, id, id)((id)objc_getClass("NSDictionary"), s("dictionaryWithObject:forKey:"), S(id, BOOL)((id)objc_getClass("NSNumber"), s("numberWithBool:"), 1), *k));
+}
 static void start(void *x) { static int turn; if (!objc_getClass("FIDSNode") || !objc_getClass("Files.BrowserSceneDelegate")) { if (++turn < 100) dispatch_after_f(dispatch_time(0, 50000000), dispatch_get_main_queue(), 0, start); return; }
-  take();
+  take(); extensions();
   name = S(id, const char *)(S(id)((id)objc_getClass("NSString"), s("alloc")), s("initWithUTF8String:"), LOCAL);
   o_id = hook("FINode", "providerDomainID", h_id); o_dom = hook("FINode", "cachedDomain", h_dom); o_doma = hook("FINode", "cachedDomain:", h_doma);
   for (int i = 0; i < 1; ++i) { zq[i] = dispatch_queue_create("idroid.sizes", 0); dispatch_set_target_queue(zq[i], dispatch_get_global_queue(17, 0)); } recall(); o_size = hook("FINode", "fileSize", h_size);
