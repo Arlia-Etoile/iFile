@@ -18,16 +18,20 @@ static void want(const char *p, int there) {
 }
 #define APP "mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000001/"
 #define OPEN "mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000002/"
+#define GROUP "mobile/Containers/Shared/AppGroup/00000000-0000-0000-0000-000000000003/"
+#define ONE "mobile/Containers/Data/Application/00000000-0000-0000-0000-000000000004/"
 static int docs(const char *d) { return strstr(d, "000000000001") != 0; } // the first app shows its Documents to nobody
 
 int main(void) {
   static const char *const go[] = {
-    APP "tmp/a", APP "Library/Caches/a", APP "Library/Application Support/V/P/Q/Cache/a", APP "Library/Logs/x/a", APP "Documents/logs/a",
+    APP "tmp/a", APP "Library/Caches/a", APP "Library/Application Support/V/P/Q/Cache/a", APP "Library/Logs/x/a", APP "Documents/logs/a", GROUP "Library/Caches/a", GROUP "Logs/a",
     "root/Library/Caches/a", "root/Library/Logs/a", "wireless/Library/Logs/a", "installd/Library/Logs/a", "jb/tmp/a", "jb/var/log/a", "jb/var/cache/a",
     "log/a", "logs/a", "tmp/a", "mobile/Library/Logs/a", "mobile/Library/Service/x/y/tmp/a"
   };
   static const char *const stay[] = {
-    OPEN "Documents/Logs/trip", OPEN "Documents/My/Cache/find", APP "Library/Preferences/tmp/a", APP "Documents/a", APP "Library/Caches/iDroidPass",
+    OPEN "Documents/Logs/trip", GROUP "roots/default/data/var/log/a", GROUP "projects/app/logs/a", APP "Library/Application Support/work/.git/logs/HEAD",
+    APP "Library/Application Support/work/logs/a", APP "Library/bare/HEAD", APP "Library/bare/objects/a", APP "Library/bare/refs/a", APP "Library/bare/logs/a",
+    APP "Library/vm/bin/a", APP "Library/vm/etc/a", APP "Library/vm/usr/a", APP "Library/vm/tmp/a", OPEN "Documents/My/Cache/find", APP "Library/Preferences/tmp/a", APP "Documents/a", APP "Library/Caches/iDroidPass",
     APP "Library/Caches/iDroidFileOpenBackups/1.bak", APP "Library/Caches/ldb/CURRENT", APP "Library/Caches/ldb/MANIFEST-1", APP "Library/Caches/ldb/1.ldb",
     APP "Library/Caches/s/default.store", APP "Library/Caches/s/default.store-wal", APP "Library/Caches/s/x.realm",
     "mobile/Library/Application Support/FileProvider/u/tmp/up", "mobile/Library/Mobile Documents/c/tmp/a", "mobile/Library/SMS/tmp/a", "jb/usr/lib/cache/a", "jb/var/lib/a", "db/x/tmp/a"
@@ -47,6 +51,11 @@ int main(void) {
     want(APP "Library/Caches/noname", 1); want(APP "Library/Caches/big", !late); want("tmp/empty", !late); want("elsewhere/a", 1); want("tmp", 1); want(APP "tmp", 1);
     printf("failed %u, freed %ld\n", r.failed, r.freed);
   }
+  // One app's cache, cleared by itself: everything in the usual places, and with care in what is only called so.
+  cl_ahead = 0; put(ONE "tmp/new", "x", 1); put(ONE "Library/Caches/new.db", "x", 1); put(ONE "Library/App/logs/new", "x", 1); put(ONE "Library/App/cache/s.sqlite", "x", 1); put(ONE "Library/App/cache/old", "x", 1);
+  sc_result q = { 0 }; char w[300]; snprintf(w, sizeof w, "/private/var/%.*s", (int)strlen(ONE) - 1, ONE); cl_scan_container(w, 7, cl_spare, &q); puts("-- one app");
+  want(ONE "tmp/new", 0); want(ONE "Library/Caches/new.db", 0); want(ONE "Library/App/logs/new", 1); want(ONE "Library/App/cache/s.sqlite", 1); want(ONE "Library/App/cache/old", 1);
+  cl_ahead = 7200; cl_scan_container(w, 7, cl_spare, &q); want(ONE "Library/App/cache/old", 0); want(ONE "Library/App/cache/s.sqlite", 1);
   if (cl_allowed("/private/var/mobile/Containers/Data/Application/u/Library/Caches/iDroidFileOpenBackups") || cl_allowed("/private/var/jb/tmp") || !cl_allowed("/private/var/idroid/android/Download/x")) { puts("FAIL cl_allowed"); bad = 1; }
   char c[300]; snprintf(c, sizeof c, "find %s -delete", root); if (system(c)) bad = 1;
   puts(bad ? "FAILED" : "all ok"); return bad;

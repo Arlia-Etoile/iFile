@@ -1,6 +1,8 @@
 # iFile
 
-让 iOS 自带的“文件”能浏览整个系统的越狱插件，适用于已越狱的 iPhone、iPad，以及 iDroid。
+[English](README.en.md)
+
+让 iOS 自带的“文件”能浏览整个系统的越狱插件，适用于已越狱的 iPhone、iPad，以及 [iDroid](https://github.com/tiann/iDroid)（在 Android 手机上运行的 iOS）。配套插件：[iStorage](https://github.com/Arlia-Etoile/iStorage)。与早年同名的文件管理器 iFile 无关。
 
 ## 功能
 
@@ -10,7 +12,7 @@
 - 应用的容器文件夹显示应用的名字和图标。
 - 长按 > 权限：查看和修改所有者、群组、其他人的读、写、执行权限。一次一个项目，不递归。
 - 新建文件：在文件夹的“…”菜单里，位于“新建文件夹”下面。填好名称后建一个空文件，重名时不会覆盖已有的文件。系统启动要用到的目录、应用的总文件夹里不能新建。
-- 清理：默认清理系统与所有应用中的 `cache`/`Caches`、`tmp`、`log`/`logs` 目录，也支持自定义清理路径和文件（弹窗填写路径，或在文件浏览器中长按文件/文件夹添加到清理路径）。清理功能直接永久删除，不放进回收站。数据库、登录信息、iCloud 与健康数据、应用在“文件”里显示的文稿和一小时内改动过的文件会保留。清理配置与 iStorage 共用，并在开启 iCloud 云盘时同步。
+- 清理：默认清理系统与所有应用中的 `cache`/`Caches`、`tmp`、`log`/`logs` 目录，也支持自定义清理路径和文件（弹窗填写路径，或在文件浏览器中长按文件/文件夹添加到清理路径）。清理功能直接永久删除，不放进回收站。数据库、登录信息、iCloud 与健康数据、应用在“文件”里显示的文稿和一小时内改动过的文件会保留。代码仓库（含 `.git` 等）、应用自带的 Linux 系统目录，以及应用在容器顶层自建的其他文件夹不会进入。应用在自己的 `Library` 等目录里用这些名字存放的其他内容会被清掉。清理配置与 iStorage 共用，并在开启 iCloud 云盘时同步。
 - 支持 `shareddocuments://路径`，直接打开指定文件夹。
 
 轻点属性列表、SQLite、二进制、日志或程序文件可打开内置查看器。系统可预览的常用格式继续使用系统预览。长按文件选择“打开为…”可指定查看器。文本和属性列表支持编辑，十六进制修改不改变文件长度。保存需确认并备份，备份位于“文件”的 Library/Application Support/iDroidFileOpenBackups，最多 8 份、共 64 MiB。单文件超过 32 MiB 时只读。修改程序、字体、安装包等二进制文件可能使其损坏或签名失效。安装包不提供安装，不执行脚本。
@@ -38,11 +40,11 @@ SQLite 浏览和查询使用只读快照。对已关闭且无活动旁路文件�
 
 ## 注意
 
-这个插件会让“文件”能改动其他应用的数据，删错了无法恢复。
+这个插件会让“文件”能改动其他应用的数据，删错了可能无法恢复。清理直接永久删除。用之前请先备份重要数据。
 
 ## 安装
 
-用包管理器（Sileo、Zebra 等）安装对应的软件包，然后重启 SpringBoard：
+从 [Releases](https://github.com/Arlia-Etoile/iFile/releases) 下载，或按下面的“编译”自己生成。用包管理器（Sileo、Zebra 等）安装对应的软件包，然后重启 SpringBoard：
 
 | 越狱类型 | 软件包 |
 |---|---|
@@ -58,6 +60,10 @@ SQLite 浏览和查询使用只读快照。对已关闭且无活动旁路文件�
 
 **目前只在 iDroid（iOS 27）上实际运行过，没有在真机上试过。** 其他系统版本上，系统内部的名称可能不同，个别功能可能不出现。
 
+## 卸载
+
+用包管理器移除。插件留下的这些内容可以在移除**之前**手动删掉：“我的 iPhone”里名为 `iPhone`（在 iDroid 上还有 `Android`）的链接，它们只是指向其他位置的链接，移除插件后不再有用；`/private/var/mobile/Library/iDroidClean`（清理配置）；“文件”的 `Library/Application Support/iDroidFileOpenBackups`（编辑前的备份）。删链接时只删链接本身，不要进入它再删里面的内容。
+
 ## 编译
 
 需要 Linux 或 WSL、Python 3 和 Android NDK（用过 29.0.14206865），不需要苹果的 SDK：
@@ -67,8 +73,10 @@ ANDROID_NDK_HOME=/path/to/ndk ./build.sh        # 只编译
 ANDROID_NDK_HOME=/path/to/ndk ./build.sh deb    # 同时生成三种软件包
 ```
 
+测试（需要本机的 clang，在编译之后运行）：`bash tests/run.sh`。它检查查看器的解析代码，以及清理会删什么、留什么。
+
 `include/` 里是编译用的最小声明，不是苹果的头文件。
 
 ## 许可
 
-GPL-3.0-or-later，见 `LICENSE`。
+Copyright (C) 2026 Arlia-Etoile。GPL-3.0-or-later，见 `LICENSE`。

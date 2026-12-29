@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 // Host unit tests (ASan + UBSan) for all iDroidFileOpen pure-C cores.
 #define FO_HOST_LIBC 1
 #include <assert.h>
